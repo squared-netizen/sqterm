@@ -120,6 +120,20 @@ class CodeView final : public gui::Widget
         void set_font_size( float units ) noexcept;
         [[nodiscard]] float font_size() const noexcept { return font_size_; }
         void set_tab_width( std::uint8_t columns ) noexcept;
+        /** @brief Tab and new indents put in tabs (off by default: spaces, a tab width). */
+        void set_indent_tabs( bool on ) noexcept { indent_tabs_ = on; }
+        [[nodiscard]] bool indent_tabs() const noexcept { return indent_tabs_; }
+        [[nodiscard]] std::uint8_t tab_width() const noexcept { return tab_width_; }
+        /** @brief Long lines wrapped at the view's edge, a character at a time (off
+         *  by default: they go on, and the view scrolls across). A file of more
+         *  than `most_wrapped_lines` lines is not wrapped: its rows would be
+         *  counted again at every edit. */
+        void set_wrap( bool on ) noexcept;
+        [[nodiscard]] bool wrap() const noexcept { return wrap_; }
+        static constexpr std::size_t most_wrapped_lines = 20'000;
+        /** @brief Typing an opening bracket or quote puts its closer after it (on by default). */
+        void set_auto_close( bool on ) noexcept { auto_close_ = on; }
+        [[nodiscard]] bool auto_close() const noexcept { return auto_close_; }
         /** @brief The language its colours are lexed as (language_for a file's path). */
         void set_language( Language language ) noexcept { language_ = language; }
         [[nodiscard]] Language language() const noexcept { return language_; }
@@ -199,8 +213,15 @@ class CodeView final : public gui::Widget
         void select_word( gui::TextPosition at ) noexcept;
         /// What is selected, taken out; the caret where it began. False when nothing is.
         bool erase_selection();
+        /// `text` put in over the selection (one undo step), else at the caret; where it ends.
+        gui::TextPosition type_over( std::string_view text );
         /// The caret moved by a key: with Shift the selection grows, else it goes.
         void move_to( gui::TextPosition at, bool extend ) noexcept;
+        /// Tab over lines (Shift: back out): the selection's lines, else the caret's.
+        void indent_lines( bool out );
+        /// One piece of typing (not a paste or a line break): an opener's
+        /// closer put in with it, the selection wrapped, a closer stepped over.
+        void typed( std::string_view text );
         /// The selection's ends' handles, the view's own: where each is drawn.
         [[nodiscard]] std::pair<float, float> handle_at( gui::TextPosition at ) const noexcept;
         void make_bar();
@@ -224,6 +245,21 @@ class CodeView final : public gui::Widget
         [[nodiscard]] std::size_t lines() const noexcept;
         /// The lines in view: the first, and one past the last.
         [[nodiscard]] std::pair<std::size_t, std::size_t> in_view() const noexcept;
+        /// The rows in view (a line is a row, or with wrap one or more).
+        [[nodiscard]] std::pair<std::size_t, std::size_t> rows_in_view() const noexcept;
+        /// Wrapped now: wrap on, and the file not too long for it.
+        [[nodiscard]] bool wrapping() const noexcept;
+        /// With wrap, the columns a row holds (one left free for the caret).
+        [[nodiscard]] std::size_t wrap_columns() const noexcept;
+        /// `row_starts_` counted again when the text, the width or the tab has changed.
+        void count_rows() const;
+        /// All the rows; the first row of `line`; the line row `row` is in.
+        [[nodiscard]] std::size_t rows() const noexcept;
+        [[nodiscard]] std::size_t row_of( std::size_t line ) const noexcept;
+        [[nodiscard]] std::size_t line_of_row( std::size_t row ) const noexcept;
+        /// The row byte `at` is drawn in, and its column in that row.
+        [[nodiscard]] std::pair<std::size_t, std::size_t>
+        place( gui::TextPosition at ) const noexcept;
 
         const gui::TextModel *model_ = nullptr;
         EditText *text_ = nullptr;
@@ -254,6 +290,30 @@ class CodeView final : public gui::Widget
         /// The size the glyphs were prepared at, in pixels; 0 before.
         std::uint16_t prepared_ = 0;
         std::uint8_t tab_width_ = 4;
+        bool auto_close_ = true;
+        bool wrap_ = false;
+        /// With wrap: the rows before each line, and one more (all of them);
+        /// and what they were counted for.
+        mutable std::vector<std::uint32_t> row_starts_;
+        struct Counted
+        {
+                const gui::TextModel *model = nullptr;
+                std::uint64_t version = 0;
+                std::size_t lines = 0;
+                std::size_t columns = 0;
+                std::size_t tab = 0;
+        };
+        mutable Counted counted_;
+        bool indent_tabs_ = false;
+        /// A closer this view put in after an opener: typing it there steps
+        /// over it, Backspace between the two takes both. Innermost last;
+        /// all on the caret's line, gone when the caret moves any other way.
+        struct Closer
+        {
+                gui::TextPosition at;
+                char closer = '\0';
+        };
+        std::vector<Closer> closers_;
         Language language_ = Language::plain;
         std::vector<LspDiagnostic> diagnostics_;
         DiagnosticTapped diagnostic_tapped_ = nullptr;
@@ -282,6 +342,41 @@ class CodeView final : public gui::Widget
         float scroll_y_ = 0.0F;
         /// The widest line drawn yet, in columns: how far across it scrolls.
         mutable std::size_t widest_ = 0;
+        /// The lines in view lexed, kept until the text, its language or the
+        /// lines in view change: a paint with nothing new (the caret's blink,
+        /// a frame of a progress bar) lexes nothing, and a line a long way
+        /// across is lexed once, not once a paint.
+        struct Lexed
+        {
+                const gui::TextModel *model = nullptr;
+                std::uint64_t version = 0;
+                Language language = Language::plain;
+                std::size_t first = 0;
+                std::size_t last = 0;
+                /// Line `first + k`'s spans: `spans[starts[k]]` up to `spans[starts[k + 1]]`.
+                std::vector<std::uint32_t> starts;
+                std::vector<TokenSpan> spans;
+                /// What line `first + k` starts inside (a comment, a string
+                /// run on); one more, for after the last.
+                std::vector<LexState> states;
+        };
+        mutable Lexed lexed_;
+        /// What every `mark_every`th line starts inside, from the first:
+        /// where the lines above the view are lexed from, so a comment or a
+        /// string opened far above is known. An edit keeps those above it.
+        struct Marks
+        {
+                const gui::TextModel *model = nullptr;
+                std::uint64_t version = 0;
+                Language language = Language::plain;
+                std::vector<LexState> states;
+        };
+        mutable Marks marks_;
+        /// What line `line` starts inside.
+        [[nodiscard]] LexState state_at( std::size_t line ) const;
+        /// Lines [`first`, `last`) in `lexed_`: what of them was lexed kept,
+        /// so a view scrolled down lexes only the lines come into it.
+        void lex_view( std::size_t first, std::size_t last ) const;
         /// A finger down: which, where, the scroll then, and where it was
         /// lately (for the fling), on the view's clock.
         std::optional<std::int64_t> finger_;

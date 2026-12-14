@@ -92,6 +92,8 @@ if #glob(tui_dir .. "/module.cppm") == 0 then tui_dir = nil end
 if tui_dir then squared.tui = squared.add_module("tui", tui_dir, {"term", "keys"}) end
 
 local tests = {
+  {"errors", "errors_test", {"errors"}},
+
   {"dev", "dev_log_test", {"dev"}},
   {"dev", "frame_allocations_test", {"dev"}},
   {"dev", "log_listener_test", {"dev"}},
@@ -100,6 +102,8 @@ local tests = {
    srcs = {"files/test/asset_stub.cpp", "files/src/android_asset_file_system.cpp"}},
   {"files", "posix_file_system_test", {"files"}},
   {"files", "embedded_file_system_test", {"files"}},
+
+  {"assets", "asset_manager_test", {"assets"}},
 
   {"time", "time_test", {"time"}},
 
@@ -115,6 +119,7 @@ local tests = {
   {"messaging", "watch_test", {"messaging"}},
 
   {"data", "zstd_test", {"data"}},
+  {"data", "json_test", {"data"}},
   {"data", "msgpack_test", {"data"}},
   {"data", "msgpack_rpc_test", {"data"}},
 

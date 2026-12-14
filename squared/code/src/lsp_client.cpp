@@ -59,6 +59,87 @@ namespace
     return JsonValue( JsonValue::Object{ { "uri", JsonValue( LspClient::uri_of( path ) ) } } );
 }
 
+/// A list of TextEdits (`[{range, newText}]`), each into `out` as `path`'s.
+void edits_of( const JsonValue *list, const std::string &path, std::vector<LspEdit> &out )
+{
+    const JsonValue::Array *items = list != nullptr ? list->array_if() : nullptr;
+    if( items == nullptr ) {
+        return;
+    }
+    for( const JsonValue &item : *items ) {
+        const JsonValue *range = item.find( "range" );
+        out.push_back(
+            { .path = path,
+              .edit = { .from = position_of( range != nullptr ? range->find( "start" ) : nullptr ),
+                        .to = position_of( range != nullptr ? range->find( "end" ) : nullptr ),
+                        .text = text_of( item.find( "newText" ) ) } } );
+    }
+}
+
+/// A hover's contents: MarkupContent, a MarkedString (a string or
+/// {language, value}), or a list of MarkedStrings (one after another).
+[[nodiscard]] std::string hover_of( const JsonValue *contents )
+{
+    if( contents == nullptr ) {
+        return {};
+    }
+    if( const std::string *text = contents->string_if() ) {
+        return *text;
+    }
+    if( const JsonValue::Array *parts = contents->array_if() ) {
+        std::string out;
+        for( const JsonValue &part : *parts ) {
+            const std::string one = hover_of( &part );
+            if( !one.empty() ) {
+                out += out.empty() ? one : "\n\n" + one;
+            }
+        }
+        return out;
+    }
+    return text_of( contents->find( "value" ) );
+}
+
+[[nodiscard]] std::uint8_t kind_of( const JsonValue *value ) noexcept
+{
+    return static_cast<std::uint8_t>( std::clamp<std::int64_t>( number_of( value ), 0, 255 ) );
+}
+
+/** @brief DocumentSymbols, and what is inside each, in order: `depth` deep. */
+void outline_of( const JsonValue::Array &symbols, const std::string &path, std::uint8_t depth,
+                 std::vector<LspSymbol> &out )
+{
+    for( const JsonValue &symbol : symbols ) {
+        const JsonValue *range = symbol.find( "selectionRange" ) != nullptr
+                                     ? symbol.find( "selectionRange" )
+                                     : symbol.find( "range" );
+        out.push_back(
+            { .name = text_of( symbol.find( "name" ) ),
+              .detail = text_of( symbol.find( "detail" ) ),
+              .place = { .path = path,
+                         .at = position_of( range != nullptr ? range->find( "start" ) : nullptr ) },
+              .kind = kind_of( symbol.find( "kind" ) ),
+              .depth = depth } );
+        const JsonValue *children = symbol.find( "children" );
+        if( children != nullptr && children->array_if() != nullptr && depth < 255 ) {
+            outline_of( *children->array_if(), path, static_cast<std::uint8_t>( depth + 1 ), out );
+        }
+    }
+}
+
+/** @brief A SymbolInformation or WorkspaceSymbol (its location may name only the file). */
+[[nodiscard]] LspSymbol symbol_of( const JsonValue &symbol )
+{
+    const JsonValue *location = symbol.find( "location" );
+    const JsonValue *range = location != nullptr ? location->find( "range" ) : nullptr;
+    return { .name = text_of( symbol.find( "name" ) ),
+             .detail = text_of( symbol.find( "containerName" ) ),
+             .place = { .path = LspClient::path_of(
+                            text_of( location != nullptr ? location->find( "uri" ) : nullptr ) ),
+                        .at = position_of( range != nullptr ? range->find( "start" ) : nullptr ) },
+             .kind = kind_of( symbol.find( "kind" ) ),
+             .depth = 0 };
+}
+
 } // namespace
 
 LspClient::~LspClient()
@@ -69,7 +150,9 @@ LspClient::~LspClient()
 std::string LspClient::frame( const JsonValue &message )
 {
     const data::JsonWriteResult written = data::write_json( message );
-    return "Content-Length: " + std::to_string( written.text.size() ) + "\r\n\r\n" + written.text;
+    const std::string_view text =
+        written.has_value() ? std::string_view( *written ) : std::string_view();
+    return "Content-Length: " + std::to_string( text.size() ) + "\r\n\r\n" + std::string( text );
 }
 
 std::vector<JsonValue> LspClient::unframe( std::string &bytes )
@@ -102,8 +185,8 @@ std::vector<JsonValue> LspClient::unframe( std::string &bytes )
         }
         data::JsonParseResult parsed =
             data::parse_json( std::string_view( bytes.data() + body, length ) );
-        if( parsed ) {
-            out.push_back( std::move( parsed.value ) );
+        if( parsed.has_value() ) {
+            out.push_back( std::move( *parsed ) );
         }
         at = body + length;
     }
@@ -149,10 +232,10 @@ std::string LspClient::path_of( std::string_view uri )
     return out;
 }
 
-std::optional<std::string> LspClient::start( const Options &options )
+term::PtyResult LspClient::start( const Options &options )
 {
     if( reader_.joinable() ) {
-        return "the server is running already";
+        return std::unexpected( term::PtyError{ .code = term::PtyErrorCode::already_running } );
     }
     std::vector<std::string_view> arguments( options.arguments.begin(), options.arguments.end() );
     std::vector<std::string_view> environment( options.environment.begin(),
@@ -162,9 +245,8 @@ std::optional<std::string> LspClient::start( const Options &options )
     config.arguments = arguments;
     config.environment = environment;
     config.directory = options.root;
-    if( const term::PtyError error = process_.spawn( config ) ) {
-        return options.program + " could not be started (errno " +
-               std::to_string( error.system_error ) + ")";
+    if( term::PtyResult started = process_.spawn( config ); !started.has_value() ) {
+        return started;
     }
     stopping_ = false;
     ready_ = false;
@@ -183,8 +265,20 @@ std::optional<std::string> LspClient::start( const Options &options )
                     { "completionItem", JsonValue( JsonValue::Object{
                                             { "snippetSupport", JsonValue( false ) } } ) } } ) },
               { "definition", JsonValue( JsonValue::Object{} ) },
+              { "formatting", JsonValue( JsonValue::Object{} ) },
+              { "rename", JsonValue( JsonValue::Object{} ) },
+              { "references", JsonValue( JsonValue::Object{} ) },
+              { "documentSymbol",
+                JsonValue( JsonValue::Object{
+                    { "hierarchicalDocumentSymbolSupport", JsonValue( true ) } } ) },
+              { "hover", JsonValue( JsonValue::Object{
+                             { "contentFormat",
+                               JsonValue( JsonValue::Array{ JsonValue( "plaintext" ),
+                                                            JsonValue( "markdown" ) } ) } } ) },
               { "synchronization",
-                JsonValue( JsonValue::Object{ { "didSave", JsonValue( true ) } } ) } } ) }
+                JsonValue( JsonValue::Object{ { "didSave", JsonValue( true ) } } ) } } ) },
+        { "workspace",
+          JsonValue( JsonValue::Object{ { "symbol", JsonValue( JsonValue::Object{} ) } } ) }
     };
     const std::int64_t id = next_id_++;
     initialize_id_ = id;
@@ -205,7 +299,7 @@ std::optional<std::string> LspClient::start( const Options &options )
         outbox_ += bytes;
     }
     wake_.notify_all();
-    return std::nullopt;
+    return {};
 }
 
 bool LspClient::running() noexcept
@@ -228,6 +322,19 @@ void LspClient::stop() noexcept
     }
     process_.end();
     ready_ = false;
+}
+
+void LspClient::stop_later( std::unique_ptr<LspClient> client ) noexcept
+{
+    if( client == nullptr ) {
+        return;
+    }
+    {
+        const std::lock_guard lock( client->mutex_ );
+        client->stopping_ = true;
+    }
+    client->wake_.notify_all();
+    std::thread( [held = std::move( client )]() mutable { held.reset(); } ).detach();
 }
 
 void LspClient::send( JsonValue message )
@@ -318,6 +425,59 @@ std::int64_t LspClient::define( std::string_view path, gui::TextPosition at )
                                                   { "position", position( at ) } } ) );
 }
 
+std::int64_t LspClient::format( std::string_view path, std::uint8_t tab_width, bool tabs )
+{
+    const std::int64_t id = request(
+        "textDocument/formatting",
+        JsonValue( JsonValue::Object{
+            { "textDocument", document( path ) },
+            { "options", JsonValue( JsonValue::Object{
+                             { "tabSize", JsonValue( static_cast<std::int64_t>( tab_width ) ) },
+                             { "insertSpaces", JsonValue( !tabs ) } } ) } } ) );
+    formatting_[id] = std::string( path );
+    return id;
+}
+
+std::int64_t LspClient::rename( std::string_view path, gui::TextPosition at, std::string_view name )
+{
+    return request( "textDocument/rename",
+                    JsonValue( JsonValue::Object{ { "textDocument", document( path ) },
+                                                  { "position", position( at ) },
+                                                  { "newName", JsonValue( name ) } } ) );
+}
+
+std::int64_t LspClient::hover( std::string_view path, gui::TextPosition at )
+{
+    return request( "textDocument/hover",
+                    JsonValue( JsonValue::Object{ { "textDocument", document( path ) },
+                                                  { "position", position( at ) } } ) );
+}
+
+std::int64_t LspClient::references( std::string_view path, gui::TextPosition at )
+{
+    return request( "textDocument/references",
+                    JsonValue( JsonValue::Object{
+                        { "textDocument", document( path ) },
+                        { "position", position( at ) },
+                        { "context", JsonValue( JsonValue::Object{
+                                         { "includeDeclaration", JsonValue( true ) } } ) } } ) );
+}
+
+std::int64_t LspClient::outline( std::string_view path )
+{
+    const std::int64_t id =
+        request( "textDocument/documentSymbol",
+                 JsonValue( JsonValue::Object{ { "textDocument", document( path ) } } ) );
+    outlining_[id] = std::string( path ); // a DocumentSymbol names no file
+    return id;
+}
+
+std::int64_t LspClient::find_symbols( std::string_view query )
+{
+    return request( "workspace/symbol",
+                    JsonValue( JsonValue::Object{ { "query", JsonValue( query ) } } ) );
+}
+
 void LspClient::poll()
 {
     std::vector<JsonValue> messages;
@@ -380,6 +540,9 @@ void LspClient::handle( const JsonValue &message )
     const std::string what = std::move( asked->second );
     asked_.erase( asked );
     const JsonValue *result = message.find( "result" );
+    const JsonValue *error = message.find( "error" );
+    const std::string refused =
+        error != nullptr ? text_of( error->find( "message" ) ) : std::string();
     if( what == "initialize" ) {
         ready_ = true;
         notify( "initialized", JsonValue( JsonValue::Object{} ) );
@@ -446,6 +609,98 @@ void LspClient::handle( const JsonValue &message )
             }
         }
         defined_id_ = answered;
+        return;
+    }
+    if( what == "textDocument/formatting" ) {
+        edits_.clear();
+        const auto file = formatting_.find( answered );
+        if( file != formatting_.end() ) {
+            edits_of( result, file->second, edits_ );
+            formatting_.erase( file );
+        }
+        refused_ = refused;
+        edited_id_ = answered;
+        return;
+    }
+    if( what == "textDocument/rename" ) {
+        // A WorkspaceEdit: { changes: { uri: edits } } or { documentChanges:
+        // [{ textDocument: { uri }, edits }] } (file operations skipped).
+        edits_.clear();
+        if( result != nullptr ) {
+            if( const JsonValue *changes = result->find( "changes" ) ) {
+                if( const JsonValue::Object *files = changes->object_if() ) {
+                    for( const auto &[uri, list] : *files ) {
+                        edits_of( &list, path_of( uri ), edits_ );
+                    }
+                }
+            }
+            if( const JsonValue *changes = result->find( "documentChanges" ) ) {
+                if( const JsonValue::Array *files = changes->array_if() ) {
+                    for( const JsonValue &file : *files ) {
+                        const JsonValue *doc = file.find( "textDocument" );
+                        if( doc != nullptr ) {
+                            edits_of( file.find( "edits" ),
+                                      path_of( text_of( doc->find( "uri" ) ) ), edits_ );
+                        }
+                    }
+                }
+            }
+        }
+        refused_ = refused;
+        edited_id_ = answered;
+        return;
+    }
+    if( what == "textDocument/hover" ) {
+        hover_ = result != nullptr && !result->is_null() ? hover_of( result->find( "contents" ) )
+                                                         : std::string();
+        refused_ = refused;
+        hovered_id_ = answered;
+        return;
+    }
+    if( what == "textDocument/references" ) {
+        references_.clear();
+        if( const JsonValue::Array *list = result != nullptr ? result->array_if() : nullptr ) {
+            for( const JsonValue &place : *list ) {
+                const JsonValue *range = place.find( "range" );
+                references_.push_back(
+                    { .path = path_of( text_of( place.find( "uri" ) ) ),
+                      .at = position_of( range != nullptr ? range->find( "start" ) : nullptr ) } );
+            }
+        }
+        refused_ = refused;
+        referenced_id_ = answered;
+        return;
+    }
+    if( what == "textDocument/documentSymbol" ) {
+        // DocumentSymbols, nested; or SymbolInformations, flat (an older server's).
+        outline_.clear();
+        if( const JsonValue::Array *list = result != nullptr ? result->array_if() : nullptr ) {
+            const bool nested = !list->empty() && list->front().find( "location" ) == nullptr;
+            if( nested ) {
+                const auto file = outlining_.find( answered );
+                outline_of( *list, file != outlining_.end() ? file->second : std::string(), 0,
+                            outline_ );
+            } else {
+                for( const JsonValue &symbol : *list ) {
+                    outline_.push_back( symbol_of( symbol ) );
+                }
+            }
+        }
+        outlining_.erase( answered );
+        refused_ = refused;
+        outlined_id_ = answered;
+        return;
+    }
+    if( what == "workspace/symbol" ) {
+        found_symbols_.clear();
+        if( const JsonValue::Array *list = result != nullptr ? result->array_if() : nullptr ) {
+            found_symbols_.reserve( list->size() );
+            for( const JsonValue &symbol : *list ) {
+                found_symbols_.push_back( symbol_of( symbol ) );
+            }
+        }
+        refused_ = refused;
+        found_id_ = answered;
     }
 }
 
@@ -453,6 +708,17 @@ std::span<const LspDiagnostic> LspClient::diagnostics( std::string_view path ) c
 {
     const auto found = diagnostics_.find( path );
     return found == diagnostics_.end() ? std::span<const LspDiagnostic>() : found->second;
+}
+
+std::vector<std::string_view> LspClient::diagnosed() const
+{
+    std::vector<std::string_view> paths;
+    for( const auto &[path, found] : diagnostics_ ) {
+        if( !found.empty() ) {
+            paths.emplace_back( path ); // a file cleared (an empty list) has none
+        }
+    }
+    return paths;
 }
 
 void LspClient::read_loop()

@@ -75,6 +75,51 @@ void mapped()
     CHECK( many.longest() == 9 );
 }
 
+/// This process's anonymous memory (heap, stacks), from /proc; 0 where
+/// there is none to read.
+[[nodiscard]] std::size_t anonymous_bytes()
+{
+    std::ifstream status( "/proc/self/status" );
+    std::string line;
+    while( std::getline( status, line ) ) {
+        if( line.starts_with( "RssAnon:" ) ) {
+            return std::size_t{ std::stoul( line.substr( 8 ) ) } * 1024; // in kB
+        }
+    }
+    return 0;
+}
+
+void ram()
+{
+    // The RAM check: a million-line file costs its lines' index, at most a
+    // byte a line (it is an eighth: 8 bytes a mark, a mark per 64 lines),
+    // read and edited. The file's bytes are held before counting, as a
+    // mapping's are the page cache's, not the heap's.
+    constexpr std::size_t lines = 1'000'000;
+    std::string text;
+    text.reserve( lines * 41 );
+    for( std::size_t i = 0; i < lines; ++i ) {
+        text += "a line of forty bytes, give or take ";
+        text += std::to_string( i % 1000 );
+        text += '\n';
+    }
+    const std::size_t before = anonymous_bytes();
+    if( before == 0 ) {
+        return; // no /proc to read here
+    }
+    auto file = std::make_unique<code::MappedText>( held( text ) );
+    file->wait();
+    CHECK( file->line_count() == lines + 1 );
+    const std::size_t indexed = anonymous_bytes();
+    CHECK( indexed < before + lines );
+    // Edited: a few edits are segments, not copies of lines.
+    code::EditText edit( std::move( file ) );
+    static_cast<void>( edit.insert( { lines / 2, 0 }, "x\ny" ) );
+    edit.erase( { 10, 0 }, { 20, 0 } );
+    static_cast<void>( edit.line( lines - 5 ) );
+    CHECK( anonymous_bytes() < before + lines );
+}
+
 void edited()
 {
     // Edits laid over the file: lines put in and taken out, across lines too,
@@ -136,15 +181,233 @@ void edited()
                                std::istreambuf_iterator<char>() );
     CHECK( written.starts_with( "a\r\na\r\n" ) &&
            written.find( "lX\r\nY1\r\n" ) != std::string::npos );
+
+    // An executable file stays executable; a link stays a link, its target written.
+    namespace fs = std::filesystem;
+    std::error_code error;
+    fs::permissions( path, fs::perms::owner_all | fs::perms::group_read, error );
+    CHECK( !error );
+    static_cast<void>( edit.insert( { 0, 0 }, "P" ) );
+    CHECK( edit.save( path, why ) );
+    CHECK( fs::status( path ).permissions() == ( fs::perms::owner_all | fs::perms::group_read ) );
+    const std::string link = "code_test_saved_link.txt";
+    fs::remove( link, error );
+    fs::create_symlink( path, link, error );
+    CHECK( !error );
+    static_cast<void>( edit.insert( { 0, 0 }, "L" ) );
+    CHECK( edit.save( link, why ) && !edit.modified() );
+    CHECK( fs::is_symlink( link ) );
+    std::ifstream through( path, std::ios::binary );
+    CHECK( through.get() == 'L' );
+    CHECK( !fs::exists( path + ".sqsave" ) );
+    // A folder that is not there: false, and why.
+    CHECK( !edit.save( "code_test_no_such_folder/x.txt", why ) && !why.empty() );
+    fs::remove( link, error );
+    fs::remove( path );
+}
+
+/// A file cut short on the disk while open: its lines past the cut read as
+/// zeros, not a crash, and the edits are not saved over it.
+/** clang's, lld's and gcc's lines read as problems; the rest are not. */
+void build_output()
+{
+    using code::build_problem;
+    const auto at = build_problem( "src/main.cpp:12:5: error: use of undeclared identifier 'x'" );
+    CHECK( at.has_value() );
+    CHECK( at->path == "src/main.cpp" && at->line == 12 && at->column == 5 );
+    CHECK( at->severity == 1 && at->message == "use of undeclared identifier 'x'" );
+    // Coloured as clang colours a terminal's output.
+    const auto coloured = build_problem(
+        "\x1b[1msrc/a.cpp:3:1: \x1b[0m\x1b[0;1;35mwarning: \x1b[0m\x1b[1munused\x1b[0m" );
+    CHECK( coloured.has_value() && coloured->path == "src/a.cpp" && coloured->line == 3 );
+    CHECK( coloured->severity == 2 && coloured->message == "unused" );
+    const auto fatal = build_problem( "inc/b.h:7: fatal error: 'c.h' file not found" );
+    CHECK( fatal.has_value() && fatal->line == 7 && fatal->column == 0 && fatal->severity == 1 );
+    CHECK( fatal->message == "'c.h' file not found" );
+    const auto note = build_problem( "src/main.cpp:2:6: note: declared here" );
+    CHECK( note.has_value() && note->severity == 3 );
+    // A path with a ':' or a space of its own.
+    const auto odd = build_problem( "my files/a:b.cpp:4:2: error: x" );
+    CHECK( odd.has_value() && odd->path == "my files/a:b.cpp" && odd->line == 4 &&
+           odd->column == 2 );
+    // A tool's own: no file.
+    const auto linker = build_problem( "ld.lld: error: undefined symbol: main" );
+    CHECK( linker.has_value() && linker->path.empty() && linker->line == 0 );
+    CHECK( linker->message == "undefined symbol: main" );
+    // Not problems: an include chain, the code shown, words, a bare kind.
+    CHECK( !build_problem( "In file included from src/main.cpp:1:" ) );
+    CHECK( !build_problem( "   12 |     log(\"a.cpp:1:1: error: no\");" ) );
+    CHECK( !build_problem( "the build said: error: none" ) );
+    CHECK( !build_problem( "error: no input files" ) );
+    CHECK( !build_problem( "" ) );
+    const std::vector<code::BuildProblem> all = code::build_problems(
+        "[1/2] Building\r\na.cpp:1:2: error: one\r\n    1 | x\nb.cpp:3:4: warning: two\n" );
+    CHECK( all.size() == 2 && all[0].path == "a.cpp" && all[0].message == "one" );
+    CHECK( all[1].path == "b.cpp" && all[1].line == 3 && all[1].column == 4 );
+}
+
+void cut_short()
+{
+    namespace fs = std::filesystem;
+    const fs::path path = fs::absolute( "code_test_cut.txt" );
+    {
+        std::ofstream out( path, std::ios::binary );
+        for( int i = 0; i < 2000; ++i ) {
+            out << "a line of the file, number " << i << '\n';
+        }
+    }
+    const std::string folder = path.parent_path().string();
+    files::PosixFileSystem disk(
+        { .internal_root = folder, .local_root = folder, .external_root = folder } );
+    files::MapResult mapped = disk.map( files::FileType::Absolute, path.string() );
+    CHECK( mapped.has_value() && mapped->in_place() );
+    code::EditText edit( std::make_unique<code::MappedText>( std::move( *mapped ) ) );
+    edit.file().wait();
+    CHECK( edit.line_count() == 2001 && !edit.file().cut_short() );
+    static_cast<void>( edit.insert( { 0, 0 }, "edited " ) );
+
+    fs::resize_file( path, 100 );
+    const std::string_view last = edit.line( 1999 );
+    CHECK( last.find_first_not_of( '\0' ) == std::string_view::npos );
+    CHECK( edit.file().cut_short() );
+    std::string why;
+    CHECK( !edit.save( path.string(), why ) && why.find( "cut short" ) != std::string::npos );
+    CHECK( fs::file_size( path ) == 100 && !fs::exists( path.string() + ".sqsave" ) );
+    fs::remove( path );
+}
+
+void replaced_all()
+{
+    // Several edits made as one undo step, each placed as the text was
+    // before any; edits that overlap are refused, the text left as it was.
+    const std::string text = "int a = a;\nreturn a;\n";
+    auto file = std::make_unique<code::MappedText>( held( text ) );
+    file->wait();
+    code::EditText edit( std::move( file ) );
+    const std::vector<code::TextEdit> edits{
+        { .from = { 1, 7 }, .to = { 1, 8 }, .text = "count" },
+        { .from = { 0, 4 }, .to = { 0, 5 }, .text = "count" },
+        { .from = { 0, 8 }, .to = { 0, 9 }, .text = "1" },
+    };
+    const std::optional<gui::TextPosition> end = edit.replace_all( edits );
+    CHECK( end && edit.line( 0 ) == "int count = 1;" && edit.line( 1 ) == "return count;" );
+    CHECK( edit.undo() && edit.line( 0 ) == "int a = a;" && edit.line( 1 ) == "return a;" &&
+           !edit.can_undo() );
+    // Lines put in and taken out, across lines.
+    const std::vector<code::TextEdit> lines{
+        { .from = { 0, 10 }, .to = { 1, 0 }, .text = "\n\n" },
+        { .from = { 1, 9 }, .to = { 1, 9 }, .text = " // a" },
+    };
+    CHECK( edit.replace_all( lines ) && edit.line( 1 ).empty() &&
+           edit.line( 2 ) == "return a; // a" );
+    CHECK( edit.undo() && edit.line( 1 ) == "return a;" );
+    const std::vector<code::TextEdit> overlapping{
+        { .from = { 0, 0 }, .to = { 0, 5 }, .text = "x" },
+        { .from = { 0, 4 }, .to = { 0, 6 }, .text = "y" },
+    };
+    CHECK( !edit.replace_all( overlapping ) && edit.line( 0 ) == "int a = a;" && !edit.can_undo() );
+}
+
+void typing_steps()
+{
+    // Typing on is one undo step a word at a time; Backspace on, one step;
+    // a save ends the step it was in; past the most kept, the oldest go.
+    const std::string text = "x\n"; // held: it outlives the mapping
+    auto file = std::make_unique<code::MappedText>( held( text ) );
+    file->wait();
+    code::EditText edit( std::move( file ) );
+    gui::TextPosition at{ 0, 1 };
+    for( const char *typed : { "a", "b", "c", " ", "d", "e" } ) {
+        at = edit.insert( at, typed );
+    }
+    CHECK( edit.line( 0 ) == "xabc de" );
+    CHECK( edit.undo() && edit.line( 0 ) == "xabc" );
+    CHECK( edit.undo() && edit.line( 0 ) == "x" && !edit.modified() && !edit.can_undo() );
+    CHECK( edit.redo() && edit.redo() && edit.line( 0 ) == "xabc de" );
+    // Backspace three times: one step, the caret where it began.
+    edit.erase( { 0, 6 }, { 0, 7 } );
+    edit.erase( { 0, 5 }, { 0, 6 } );
+    edit.erase( { 0, 4 }, { 0, 5 } );
+    CHECK( edit.line( 0 ) == "xabc" );
+    CHECK( ( edit.undo() == gui::TextPosition{ 0, 7 } ) && edit.line( 0 ) == "xabc de" );
+    CHECK( edit.redo() && edit.line( 0 ) == "xabc" );
+    // Saved: what is typed after it is a step of its own.
+    const std::string path = "code_test_steps.txt";
+    std::string why;
+    CHECK( edit.save( path, why ) && !edit.modified() );
     std::filesystem::remove( path );
+    static_cast<void>( edit.insert( { 0, 4 }, "!" ) );
+    CHECK( edit.modified() && edit.undo() && edit.line( 0 ) == "xabc" && !edit.modified() );
+    // Many lines typed, each a step: the oldest let go of, still modified
+    // with every kept step undone.
+    gui::TextPosition end{ 0, 4 };
+    for( int i = 0; i < 5000; ++i ) {
+        end = edit.insert( end, "\n" );
+    }
+    CHECK( edit.line_count() == 5002 );
+    while( edit.can_undo() ) {
+        static_cast<void>( edit.undo() );
+    }
+    CHECK( edit.line_count() > 2 && edit.modified() );
+}
+
+void mirrored()
+{
+    // Lines another editor sends: those as they were are left alone, so a
+    // whole buffer sent again changes nothing, and only what changed is told.
+    const std::string text = "one\ntwo\nthree\n"; // held: it outlives the mapping
+    auto file = std::make_unique<code::MappedText>( held( text ) );
+    file->wait();
+    code::EditText edit( std::move( file ) );
+    CHECK( edit.ready() && edit.line_count() == 4 );
+    struct Told
+    {
+            int edits = 0;
+            gui::TextPosition from;
+            gui::TextPosition to;
+            std::string text;
+    } told;
+    edit.set_on_edit(
+        []( void *context, gui::TextPosition from, gui::TextPosition to,
+            std::string_view text ) noexcept {
+            auto &t = *static_cast<Told *>( context );
+            ++t.edits;
+            t.from = from;
+            t.to = to;
+            t.text = text;
+        },
+        &told );
+    edit.replace_lines( 0, 4, { "one", "two", "three", "" } );
+    CHECK( told.edits == 0 && !edit.modified() && edit.line_count() == 4 );
+    // One line changed in the middle of all of them: told as that line.
+    edit.replace_lines( 0, 4, { "one", "TWO", "three", "" } );
+    CHECK( told.edits == 1 && edit.modified() && edit.line( 1 ) == "TWO" );
+    CHECK( ( told.from == gui::TextPosition{ 1, 0 } ) && ( told.to == gui::TextPosition{ 1, 3 } ) &&
+           told.text == "TWO" );
+    // A line put in among the same: told as a line put in.
+    edit.replace_lines( 0, 4, { "one", "TWO", "new", "three", "" } );
+    CHECK( told.edits == 2 && edit.line_count() == 5 && edit.line( 2 ) == "new" &&
+           edit.line( 3 ) == "three" );
+    CHECK( ( told.from == gui::TextPosition{ 2, 0 } ) && told.from == told.to &&
+           told.text == "new\n" );
+    // A line taken out from among the same.
+    edit.replace_lines( 0, 5, { "one", "TWO", "three", "" } );
+    CHECK( told.edits == 3 && edit.line_count() == 4 && edit.line( 2 ) == "three" );
+    CHECK( ( told.from == gui::TextPosition{ 2, 0 } ) && ( told.to == gui::TextPosition{ 3, 0 } ) &&
+           told.text.empty() );
+    // Back as it was saved: an edit like any other, still modified.
+    edit.replace_lines( 1, 1, { "two" } );
+    CHECK( told.edits == 4 && edit.line( 1 ) == "two" && edit.modified() );
+    edit.set_on_edit( nullptr, nullptr );
 }
 
 /// The kinds `line` lexes into, one letter a byte: k keyword, t type, s
 /// string, n number, c comment, p preprocessor, f function, '.' text.
-[[nodiscard]] std::string kinds( code::Language language, std::string_view line, bool &in_comment )
+[[nodiscard]] std::string kinds( code::Language language, std::string_view line,
+                                 code::LexState &state )
 {
     std::vector<code::TokenSpan> spans;
-    code::lex_line( language, line, in_comment, spans );
+    code::lex_line( language, line, state, spans );
     std::string out( line.size(), '.' );
     for( const code::TokenSpan &span : spans ) {
         const char letter = "ktsncpf"[static_cast<int>( span.kind ) - 1];
@@ -167,25 +430,50 @@ void edited()
 void lexed()
 {
     using code::Language;
-    bool open = false;
+    code::LexState open{};
     CHECK( same( kinds( Language::cpp, "int f(x) { return \"a\\\"b\" + 12; } // done", open ),
                  "ttt.f......kkkkkk.ssssss...nn....ccccccc" ) );
-    CHECK( !open );
+    CHECK( !open.carried() );
     CHECK( same( kinds( Language::cpp, "#include <a> // x", open ), "pppppppppppppcccc" ) );
     // A block comment carried from line to line.
-    CHECK( same( kinds( Language::cpp, "a /* b", open ), "..cccc" ) && open );
-    CHECK( same( kinds( Language::cpp, "still", open ), "ccccc" ) && open );
-    CHECK( same( kinds( Language::cpp, "x */ y", open ), "cccc.." ) && !open );
+    CHECK( same( kinds( Language::cpp, "a /* b", open ), "..cccc" ) && open.carried() );
+    CHECK( same( kinds( Language::cpp, "still", open ), "ccccc" ) && open.carried() );
+    CHECK( same( kinds( Language::cpp, "x */ y", open ), "cccc.." ) && !open.carried() );
     CHECK( same( kinds( Language::lua, "local x = nil -- why", open ), "kkkkk.....kkk.cccccc" ) );
-    CHECK( same( kinds( Language::lua, "--[[ a", open ), "cccccc" ) && open );
-    CHECK( same( kinds( Language::lua, "]] end", open ), "cc.kkk" ) && !open );
+    CHECK( same( kinds( Language::lua, "--[[ a", open ), "cccccc" ) && open.carried() );
+    CHECK( same( kinds( Language::lua, "]] end", open ), "cc.kkk" ) && !open.carried() );
     CHECK( same( kinds( Language::json, R"({"a": true, "b": 1.5})", open ),
                  ".sss..kkkk..sss..nnn." ) );
+    // A shell's # is a comment at a word's start only.
+    CHECK( same( kinds( Language::shell, "echo $# ${#a} # c", open ), "..............ccc" ) );
+    CHECK( same( kinds( Language::shell, "#!/bin/sh", open ), "ccccccccc" ) );
     CHECK( same( kinds( Language::plain, "int x", open ), "....." ) );
     CHECK( code::language_for( "a/b/main.cppm" ) == Language::cpp );
     CHECK( code::language_for( "build.lua" ) == Language::lua );
     CHECK( code::language_for( "x.json" ) == Language::json );
     CHECK( code::language_for( "notes.txt" ) == Language::plain );
+    // Comments and strings that run on: C++ raw strings, Lua's long brackets
+    // at any level, Python's triple quotes, a shell's quotes.
+    CHECK( same( kinds( Language::cpp, "auto s = R\"x(a)\" b", open ), "kkkk.....sssssssss" ) &&
+           open.carried() );
+    CHECK( same( kinds( Language::cpp, "c)y\" )\"", open ), "sssssss" ) && open.carried() );
+    CHECK( same( kinds( Language::cpp, ")x\"; int", open ), "sss..ttt" ) && !open.carried() );
+    CHECK( same( kinds( Language::cpp, "f(R\"(one)\");", open ), "f.ssssssss.." ) &&
+           !open.carried() );
+    CHECK( same( kinds( Language::lua, "x = [==[ a", open ), "....ssssss" ) && open.carried() );
+    CHECK( same( kinds( Language::lua, "]] still ]=]", open ), "ssssssssssss" ) && open.carried() );
+    CHECK( same( kinds( Language::lua, "]==] end", open ), "ssss.kkk" ) && !open.carried() );
+    CHECK( same( kinds( Language::lua, "--[=[ a ]] b", open ), "cccccccccccc" ) && open.carried() );
+    CHECK( same( kinds( Language::lua, "]=] nil", open ), "ccc.kkk" ) && !open.carried() );
+    CHECK( same( kinds( Language::python, "s = \"\"\"doc", open ), "....ssssss" ) &&
+           open.carried() );
+    CHECK( same( kinds( Language::python, "a \" b", open ), "sssss" ) && open.carried() );
+    CHECK( same( kinds( Language::python, "end\"\"\" if", open ), "ssssss.kk" ) &&
+           !open.carried() );
+    CHECK( same( kinds( Language::shell, "echo \"one", open ), ".....ssss" ) && open.carried() );
+    CHECK( same( kinds( Language::shell, "two\\\" three\" fi", open ), "ssssssssssss.kk" ) &&
+           !open.carried() );
+    CHECK( same( kinds( Language::shell, "x='a'", open ), "..sss" ) && !open.carried() );
 }
 
 void language_server()
@@ -202,7 +490,7 @@ void language_server()
 
     // Answers handled: diagnostics kept by file, completions, a definition.
     code::LspClient client;
-    const auto parse = []( std::string_view json ) { return data::parse_json( json ).value; };
+    const auto parse = []( std::string_view json ) { return *data::parse_json( json ); };
     client.handle(
         parse( R"({"method": "textDocument/publishDiagnostics", "params": {"uri": "file:///w/a.cpp",
         "diagnostics": [{"range": {"start": {"line": 2, "character": 4}, "end": {"line": 2, "character": 9}},
@@ -211,6 +499,9 @@ void language_server()
     CHECK( client.diagnostics( "/w/a.cpp" )[0].message == "unknown type" );
     CHECK( ( client.diagnostics( "/w/a.cpp" )[0].from == gui::TextPosition{ 2, 4 } ) );
     CHECK( client.diagnostics( "/w/b.cpp" ).empty() );
+    client.handle( parse( R"({"method": "textDocument/publishDiagnostics",
+        "params": {"uri": "file:///w/c.cpp", "diagnostics": []}})" ) );
+    CHECK( ( client.diagnosed() == std::vector<std::string_view>{ "/w/a.cpp" } ) ); // c.cpp: clear
     const std::int64_t asked = client.complete( "/w/a.cpp", { 2, 4 } );
     client.handle( parse( std::string( R"({"id": )" ) + std::to_string( asked ) +
                           R"(, "result": {"isIncomplete": false, "items": [
@@ -224,6 +515,99 @@ void language_server()
         R"(, "result": [{"uri": "file:///w/b.hpp", "range": {"start": {"line": 9, "character": 1}}}]})" ) );
     CHECK( client.defined_id() == defined && client.definition() &&
            client.definition()->path == "/w/b.hpp" && client.definition()->at.line == 9 );
+    // A format's edits are its file's; a rename's name theirs; a hover's
+    // contents as text; references where they are; an error kept as why.
+    const std::int64_t formatted = client.format( "/w/a.cpp", 4, false );
+    client.handle( parse(
+        std::string( R"({"id": )" ) + std::to_string( formatted ) +
+        R"(, "result": [{"range": {"start": {"line": 1, "character": 0}, "end": {"line": 1, "character": 2}},
+        "newText": "    "}]})" ) );
+    CHECK( client.edited_id() == formatted && client.edits().size() == 1 &&
+           client.edits()[0].path == "/w/a.cpp" && client.edits()[0].edit.text == "    " &&
+           ( client.edits()[0].edit.to == gui::TextPosition{ 1, 2 } ) && client.refused().empty() );
+    const std::int64_t renamed = client.rename( "/w/a.cpp", { 2, 4 }, "count" );
+    client.handle( parse(
+        std::string( R"({"id": )" ) + std::to_string( renamed ) +
+        R"(, "result": {"documentChanges": [{"textDocument": {"uri": "file:///w/b.hpp", "version": 1},
+        "edits": [{"range": {"start": {"line": 3, "character": 4}, "end": {"line": 3, "character": 7}}, "newText": "count"},
+                  {"range": {"start": {"line": 5, "character": 0}, "end": {"line": 5, "character": 3}}, "newText": "count"}]}]}})" ) );
+    CHECK( client.edited_id() == renamed && client.edits().size() == 2 &&
+           client.edits()[1].path == "/w/b.hpp" && client.edits()[1].edit.from.line == 5 );
+    const std::int64_t refused = client.rename( "/w/a.cpp", { 0, 0 }, "x" );
+    client.handle( parse( std::string( R"({"id": )" ) + std::to_string( refused ) +
+                          R"(, "error": {"code": -32602, "message": "nothing to rename"}})" ) );
+    CHECK( client.edited_id() == refused && client.edits().empty() &&
+           client.refused() == "nothing to rename" );
+    const std::int64_t hovered = client.hover( "/w/a.cpp", { 2, 4 } );
+    client.handle(
+        parse( std::string( R"({"id": )" ) + std::to_string( hovered ) +
+               R"(, "result": {"contents": {"kind": "plaintext", "value": "int count"}}})" ) );
+    CHECK( client.hovered_id() == hovered && client.hover() == "int count" );
+    const std::int64_t marked = client.hover( "/w/a.cpp", { 2, 4 } );
+    client.handle(
+        parse( std::string( R"({"id": )" ) + std::to_string( marked ) +
+               R"(, "result": {"contents": ["a", {"language": "cpp", "value": "b"}]}})" ) );
+    CHECK( client.hovered_id() == marked && client.hover() == "a\n\nb" );
+    const std::int64_t nothing = client.hover( "/w/a.cpp", { 0, 0 } );
+    client.handle(
+        parse( std::string( R"({"id": )" ) + std::to_string( nothing ) + R"(, "result": null})" ) );
+    CHECK( client.hovered_id() == nothing && client.hover().empty() );
+    const std::int64_t used = client.references( "/w/a.cpp", { 2, 4 } );
+    client.handle( parse(
+        std::string( R"({"id": )" ) + std::to_string( used ) +
+        R"(, "result": [{"uri": "file:///w/a.cpp", "range": {"start": {"line": 2, "character": 4}}},
+        {"uri": "file:///w/c.cpp", "range": {"start": {"line": 8, "character": 1}}}]})" ) );
+    CHECK( client.referenced_id() == used && client.references().size() == 2 &&
+           client.references()[1].path == "/w/c.cpp" && client.references()[1].at.line == 8 );
+
+    // An outline: nested DocumentSymbols, each followed by what is inside it,
+    // at its name (selectionRange); the file is the one asked about.
+    const std::int64_t outlined = client.outline( "/w/a.cpp" );
+    client.handle( parse( std::string( R"({"id": )" ) + std::to_string( outlined ) +
+                          R"j(, "result": [{"name": "Box", "kind": 23, "detail": "",
+          "range": {"start": {"line": 0, "character": 0}},
+          "selectionRange": {"start": {"line": 0, "character": 7}},
+          "children": [{"name": "size", "kind": 6, "detail": "int () const",
+            "range": {"start": {"line": 2, "character": 4}},
+            "selectionRange": {"start": {"line": 2, "character": 8}}}]},
+          {"name": "main", "kind": 12, "detail": "int ()",
+           "range": {"start": {"line": 9, "character": 0}},
+           "selectionRange": {"start": {"line": 9, "character": 4}}}]})j" ) );
+    CHECK( client.outlined_id() == outlined && client.outline().size() == 3 );
+    CHECK( client.outline()[0].name == "Box" && client.outline()[0].depth == 0 &&
+           code::symbol_kind_name( client.outline()[0].kind ) == "struct" &&
+           client.outline()[0].place.at.column == 7 );
+    CHECK( client.outline()[1].name == "size" && client.outline()[1].depth == 1 &&
+           client.outline()[1].detail == "int () const" &&
+           client.outline()[1].place.path == "/w/a.cpp" && client.outline()[1].place.at.line == 2 );
+    CHECK( client.outline()[2].name == "main" && client.outline()[2].depth == 0 &&
+           code::symbol_kind_name( client.outline()[2].kind ) == "function" );
+    // An older server's flat SymbolInformations read too.
+    const std::int64_t flat = client.outline( "/w/a.cpp" );
+    client.handle( parse( std::string( R"({"id": )" ) + std::to_string( flat ) +
+                          R"(, "result": [{"name": "f", "kind": 12, "containerName": "ns",
+          "location": {"uri": "file:///w/a.cpp", "range": {"start": {"line": 4, "character": 5}}}}]})" ) );
+    CHECK( client.outline().size() == 1 && client.outline()[0].detail == "ns" &&
+           client.outline()[0].place.at.line == 4 );
+
+    // A workspace search: SymbolInformations, or WorkspaceSymbols naming only the file.
+    const std::int64_t found = client.find_symbols( "siz" );
+    client.handle( parse( std::string( R"({"id": )" ) + std::to_string( found ) +
+                          R"(, "result": [{"name": "size", "kind": 6, "containerName": "Box",
+          "location": {"uri": "file:///w/box.hpp", "range": {"start": {"line": 3, "character": 8}}}},
+          {"name": "resize", "kind": 12, "location": {"uri": "file:///w/r.cpp"}}]})" ) );
+    CHECK( client.found_id() == found && client.found_symbols().size() == 2 );
+    CHECK( client.found_symbols()[0].place.path == "/w/box.hpp" &&
+           client.found_symbols()[0].place.at.line == 3 &&
+           client.found_symbols()[0].detail == "Box" );
+    CHECK( client.found_symbols()[1].place.path == "/w/r.cpp" &&
+           client.found_symbols()[1].place.at.line == 0 );
+    const std::int64_t none = client.find_symbols( "zzz" );
+    client.handle( parse( std::string( R"({"id": )" ) + std::to_string( none ) +
+                          R"(, "error": {"code": -32603, "message": "no index"}})" ) );
+    CHECK( client.found_id() == none && client.found_symbols().empty() &&
+           client.refused() == "no index" );
+    CHECK( code::symbol_kind_name( 0 ) == "symbol" && code::symbol_kind_name( 200 ) == "symbol" );
 
     // A server on pipes: it answers initialize, then says what it found.
     const std::string said =
@@ -236,7 +620,7 @@ void language_server()
     code::LspClient::Options options;
     options.program = "sh";
     options.arguments = { "-c", R"(printf "%s" "$1"; cat > /dev/null)", "sh", said };
-    CHECK( !server.start( options ) );
+    CHECK( server.start( options ).has_value() );
     for( int i = 0; i < 200 && server.diagnostics( "/x.cpp" ).empty(); ++i ) {
         std::this_thread::sleep_for( std::chrono::milliseconds( 10 ) );
         server.poll();
@@ -245,6 +629,20 @@ void language_server()
     CHECK( server.diagnostics( "/x.cpp" )[0].severity == 2 );
     server.open( "/x.cpp", "cpp", "int x;" ); // sent now it is ready
     server.stop();
+
+    // A server that will not go when asked: stop_later waits for it on a
+    // thread of its own, not here (stop gives it 300 ms before SIGKILL).
+    auto slow = std::make_unique<code::LspClient>();
+    code::LspClient::Options stubborn;
+    stubborn.program = "sh";
+    stubborn.arguments = { "-c", "trap '' TERM; exec sleep 2" };
+    CHECK( slow->start( stubborn ).has_value() );
+    const auto let_go = std::chrono::steady_clock::now();
+    code::LspClient::stop_later( std::move( slow ) );
+    CHECK( std::chrono::steady_clock::now() - let_go < std::chrono::milliseconds( 150 ) );
+    code::LspClient::stop_later( nullptr ); // nothing to stop
+    // Its thread done before the test ends: SIGKILL comes after 300 ms.
+    std::this_thread::sleep_for( std::chrono::milliseconds( 800 ) );
 }
 
 /// The platform's clipboard, held here.
@@ -325,6 +723,221 @@ class Recording final : public gui::Painter
         void push_clip( const gui::Rectangle & ) override {}
         void pop_clip() override {}
 };
+
+void typed_line_ends()
+{
+    // Text typed with "\r\n" (or a '\r' alone) in it, as a keyboard's paste
+    // comes: one line break each, no '\r' kept.
+    const std::string text = "one\n";
+    auto file = std::make_unique<code::MappedText>( held( text ) );
+    file->wait();
+    code::EditText edit( std::move( file ) );
+    code::CodeView view;
+    view.set_text( &edit );
+    view.set_caret( { 0, 3 } );
+    CHECK( view.text_input( " a\r\nb\rc\r\n" ) );
+    CHECK( edit.line_count() == 5 && edit.line( 0 ) == "one a" && edit.line( 1 ) == "b" &&
+           edit.line( 2 ) == "c" && edit.line( 3 ).empty() && edit.line( 4 ).empty() );
+    CHECK( ( view.caret() == gui::TextPosition{ 3, 0 } ) );
+    // Enter as a keyboard may send it: a new line, as "\n" is.
+    CHECK( view.text_input( "\r\n" ) && edit.line_count() == 6 );
+}
+
+void words_and_indent()
+{
+    // Ctrl+Left/Right stop at words' ends; Ctrl+Backspace takes a word back;
+    // Tab and Shift+Tab move the selected lines in and out, one undo step each.
+    const std::string text = "int  main(void) {\n\treturn 0;\n}\n";
+    auto file = std::make_unique<code::MappedText>( held( text ) );
+    file->wait();
+    code::EditText edit( std::move( file ) );
+    code::CodeView view;
+    view.set_text( &edit );
+    const app::KeyModifiers control{ .control = true };
+    const app::KeyModifiers shift{ .shift = true };
+    view.set_caret( { 0, 0 } );
+    CHECK( view.key_down( app::Key::right, control ) &&
+           ( view.caret() == gui::TextPosition{ 0, 3 } ) );
+    CHECK( view.key_down( app::Key::right, control ) &&
+           ( view.caret() == gui::TextPosition{ 0, 9 } ) );
+    CHECK( view.key_down( app::Key::right, control ) &&
+           ( view.caret() == gui::TextPosition{ 0, 10 } ) );
+    CHECK( view.key_down( app::Key::left, control ) &&
+           ( view.caret() == gui::TextPosition{ 0, 9 } ) );
+    CHECK( view.key_down( app::Key::left, control ) &&
+           ( view.caret() == gui::TextPosition{ 0, 5 } ) );
+    view.set_caret( { 1, 0 } );
+    CHECK( view.key_down( app::Key::left, control ) &&
+           ( view.caret() == gui::TextPosition{ 0, 17 } ) );
+    CHECK( view.key_down( app::Key::backspace, control ) && edit.line( 0 ) == "int  main(void) " );
+    CHECK( view.key_down( app::Key::end, control ) &&
+           ( view.caret() == gui::TextPosition{ 3, 0 } ) );
+
+    // Lines 0 to 2 selected (to line 3's start: line 3 left out).
+    view.select( { 0, 2 }, { 3, 0 } );
+    CHECK( view.key_down( app::Key::tab ) );
+    CHECK( edit.line( 0 ) == "    int  main(void) " && edit.line( 1 ) == "    \treturn 0;" &&
+           edit.line( 2 ) == "    }" && edit.line( 3 ).empty() );
+    CHECK( view.has_selection() );
+    CHECK( view.key_down( app::Key::tab, shift ) );
+    CHECK( edit.line( 0 ) == "int  main(void) " && edit.line( 1 ) == "\treturn 0;" &&
+           edit.line( 2 ) == "}" );
+    // One undo puts the indent back, the next takes it out again.
+    CHECK( view.undo() && edit.line( 1 ) == "    \treturn 0;" );
+    CHECK( view.undo() && edit.line( 1 ) == "\treturn 0;" );
+    // Shift+Tab with nothing selected: the caret's line, a tab out.
+    view.set_caret( { 1, 3 } );
+    CHECK( view.key_down( app::Key::tab, shift ) && edit.line( 1 ) == "return 0;" &&
+           ( view.caret() == gui::TextPosition{ 1, 2 } ) );
+    // Nothing left to take out: nothing changes.
+    CHECK( view.key_down( app::Key::tab, shift ) && edit.line( 1 ) == "return 0;" );
+}
+
+void auto_close()
+{
+    // An opener typed puts its closer after it; typing the closer steps over
+    // it, Backspace between the pair takes both; a selection is wrapped.
+    const std::string text = "\n";
+    auto file = std::make_unique<code::MappedText>( held( text ) );
+    file->wait();
+    code::EditText edit( std::move( file ) );
+    code::CodeView view;
+    view.set_text( &edit );
+    view.set_caret( { 0, 0 } );
+    CHECK( view.text_input( "(" ) && view.text_input( "(" ) && edit.line( 0 ) == "(())" );
+    CHECK( ( view.caret() == gui::TextPosition{ 0, 2 } ) );
+    CHECK( view.text_input( "a" ) && edit.line( 0 ) == "((a))" );
+    CHECK( view.text_input( ")" ) && view.text_input( ")" ) && edit.line( 0 ) == "((a))" );
+    CHECK( ( view.caret() == gui::TextPosition{ 0, 5 } ) );
+    CHECK( view.text_input( "[" ) && edit.line( 0 ) == "((a))[]" );
+    CHECK( view.key_down( app::Key::backspace ) && edit.line( 0 ) == "((a))" );
+    // A quote after a word stays one quote (don't); a moved caret forgets.
+    CHECK( view.text_input( "d" ) && view.text_input( "'" ) && edit.line( 0 ) == "((a))d'" );
+    view.set_caret( { 0, 2 } );
+    CHECK( view.text_input( ")" ) && edit.line( 0 ) == "(()a))d'" );
+    // Before a word: no closer.
+    view.set_caret( { 0, 3 } );
+    CHECK( view.text_input( "(" ) && edit.line( 0 ) == "(()(a))d'" );
+    view.set_auto_close( false );
+    view.set_caret( { 0, 9 } );
+    CHECK( view.text_input( "{" ) && edit.line( 0 ) == "(()(a))d'{" );
+
+    const std::string words = "ab cd\n";
+    auto second = std::make_unique<code::MappedText>( held( words ) );
+    second->wait();
+    code::EditText other( std::move( second ) );
+    code::CodeView wrap;
+    wrap.set_text( &other );
+    wrap.select( { 0, 0 }, { 0, 2 } );
+    CHECK( wrap.text_input( "\"" ) && other.line( 0 ) == "\"ab\" cd" );
+    CHECK( wrap.selected_text() == "ab" );
+    CHECK( wrap.undo() && other.line( 0 ) == "ab cd" );
+}
+
+void indent_tabs()
+{
+    // With tabs on: Tab, an indent and a new line's level are tabs; a set
+    // tab width is the view's.
+    const std::string text = "a {\nb\n";
+    auto file = std::make_unique<code::MappedText>( held( text ) );
+    file->wait();
+    code::EditText edit( std::move( file ) );
+    code::CodeView view;
+    view.set_text( &edit );
+    view.set_tab_width( 2 );
+    view.set_indent_tabs( true );
+    CHECK( view.tab_width() == 2 && view.indent_tabs() );
+    view.set_caret( { 1, 0 } );
+    CHECK( view.key_down( app::Key::tab ) && edit.line( 1 ) == "\tb" );
+    view.set_caret( { 0, 3 } );
+    CHECK( view.text_input( "\n" ) && edit.line( 1 ) == "\t" &&
+           ( view.caret() == gui::TextPosition{ 1, 1 } ) );
+    view.select( { 0, 0 }, { 2, 2 } );
+    CHECK( view.key_down( app::Key::tab ) && edit.line( 0 ) == "\ta {" &&
+           edit.line( 2 ) == "\t\tb" );
+    view.set_indent_tabs( false );
+    view.set_caret( { 3, 0 } );
+    CHECK( view.key_down( app::Key::tab ) && edit.line( 3 ) == "  " );
+}
+
+void wrapped()
+{
+    // Wrap: a long line taken over rows the view's width; a tap, the caret's
+    // point and Up and Down by rows; no scrolling across; off: as it was.
+    const std::string text = "short\n" + std::string( 250, 'a' ) + "\nend";
+    auto file = std::make_unique<code::MappedText>( held( text ) );
+    file->wait();
+    code::EditText edit( std::move( file ) );
+    Glyphs glyphs;
+    Recording painter;
+    gui::Ui ui( 400.0F, 320.0F );
+    auto made = std::make_unique<code::CodeView>();
+    code::CodeView &view = *made;
+    view.set_glyphs( &glyphs, 2.0F );
+    view.set_font_size( 10.0F );
+    view.set_text( &edit );
+    view.set_wrap( true );
+    ui.set_content( std::move( made ) );
+    ui.layout( painter );
+    // Cells 4 by 8; a gutter of 3 digits and a cell either side (20); 95
+    // cells across, a row 94 of them (one left for the caret): the long
+    // line is 3 rows, 5 in all.
+    CHECK( view.wrap() && view.cell_width() == 4.0F && view.gutter_width() == 20.0F );
+    view.set_caret( { 1, 100 } );
+    const auto [cx, cy] = view.caret_point();
+    CHECK( cx == 20.0F + ( 6.0F * 4.0F ) && cy == 3.0F * 8.0F );
+    CHECK( view.key_down( app::Key::down ) &&
+           ( view.caret() == gui::TextPosition{ 1, 94 + 94 + 6 } ) );
+    CHECK( view.key_down( app::Key::down ) && ( view.caret() == gui::TextPosition{ 2, 3 } ) );
+    CHECK( view.key_down( app::Key::up ) && ( view.caret() == gui::TextPosition{ 1, 194 } ) );
+    static_cast<void>( ui.pointer( gui::PointerAction::down, 60.0F, 28.0F ) );
+    static_cast<void>( ui.pointer( gui::PointerAction::up, 60.0F, 28.0F ) );
+    CHECK( ( view.caret() == gui::TextPosition{ 1, 188 + 10 } ) );
+    ui.paint( painter );
+    view.set_scroll( 100.0F, 1.0e9F );
+    CHECK( view.scroll_x() == 0.0F && view.scroll_y() == 4.0F * 8.0F );
+    view.set_wrap( false );
+    ui.layout( painter );
+    view.set_scroll( 0.0F, 1.0e9F );
+    CHECK( !view.wrap() && view.scroll_y() == 2.0F * 8.0F );
+}
+
+void wide_characters()
+{
+    // A wide character (CJK, most emoji) two cells, as the terminal draws it;
+    // a combining mark none, and not drawn: the caret's point, a tap's
+    // character and the glyphs drawn by those widths.
+    const std::string text = "a\xE4\xB8\xAD"
+                             "b\ne\xCC\x81"
+                             "x";
+    auto file = std::make_unique<code::MappedText>( held( text ) );
+    file->wait();
+    code::EditText edit( std::move( file ) );
+    Glyphs glyphs;
+    Recording painter;
+    gui::Ui ui( 400.0F, 320.0F );
+    auto made = std::make_unique<code::CodeView>();
+    code::CodeView &view = *made;
+    view.set_glyphs( &glyphs, 2.0F );
+    view.set_font_size( 10.0F );
+    view.set_text( &edit );
+    ui.set_content( std::move( made ) );
+    ui.layout( painter );
+    // Cells 4 by 8; a gutter of 3 digits and a cell either side (20).
+    CHECK( view.cell_width() == 4.0F && view.gutter_width() == 20.0F );
+    view.set_caret( { 0, 5 } );
+    CHECK( view.caret_point().first == 20.0F + ( 4.0F * 4.0F ) );
+    view.set_caret( { 1, 3 } );
+    const auto [mx, my] = view.caret_point();
+    CHECK( mx == 20.0F + 4.0F && my == 2.0F * 8.0F ); // the bottom of its line
+    // A tap at column 2, the wide character's second half: after it.
+    static_cast<void>( ui.pointer( gui::PointerAction::down, 28.0F, 4.0F ) );
+    static_cast<void>( ui.pointer( gui::PointerAction::up, 28.0F, 4.0F ) );
+    CHECK( ( view.caret() == gui::TextPosition{ 0, 4 } ) );
+    // a, the wide one, b, e, x; and the numbers 1 and 2.
+    ui.paint( painter );
+    CHECK( painter.glyphs == 5 + 2 );
+}
 
 void view()
 {
@@ -417,6 +1030,10 @@ void view()
     CHECK( editing.line( 0 ) == "int main() {" && editing.line( 1 ) == "    " &&
            editing.line( 2 ) == "}" );
     CHECK( ( view.caret() == gui::TextPosition{ 1, 4 } ) );
+    // Enter between the braces is one undo step, the '}''s line too.
+    CHECK( view.undo() && editing.line( 0 ) == "int main() {}" &&
+           editing.line( 1 ) == "\treturn;" );
+    CHECK( view.redo() && editing.line( 1 ) == "    " && editing.line( 2 ) == "}" );
     // On a tab-indented line, Enter indents with a tab.
     view.set_caret( { 3, 8 } );
     CHECK( view.key_down( app::Key::enter ) && editing.line( 4 ) == "\t" );
@@ -453,6 +1070,11 @@ void view()
            ( view.caret() == gui::TextPosition{ 0, 4 } ) );
     view.select( { 0, 4 }, { 0, 8 } );
     CHECK( view.text_input( "f" ) && editing.line( 0 ) == "int f() {" );
+    // Typed over, and typed on: one undo step puts the word back.
+    CHECK( view.text_input( "g" ) && editing.line( 0 ) == "int fg() {" );
+    CHECK( view.undo() && editing.line( 0 ) == "int main() {" );
+    CHECK( view.redo() && editing.line( 0 ) == "int fg() {" );
+    CHECK( view.key_down( app::Key::backspace ) && editing.line( 0 ) == "int f() {" );
     view.select( { 0, 0 }, { 0, 4 } );
     CHECK( view.cut() && clipboard.held == "int " && editing.line( 0 ) == "f() {" );
     view.set_caret( { 0, 1 } );
@@ -534,13 +1156,364 @@ void view()
 
 } // namespace
 
+void idle()
+{
+    // The idle check: the Code screen with nothing changing draws nothing
+    // and asks for no frame, so the loop sleeps. A C++ file, lexed, with a
+    // problem marked and the caret placed by a tap, wrapped and not.
+    std::string text;
+    for( int i = 0; i < 2'000; ++i ) {
+        text += "int f" + std::to_string( i ) +
+                "( int x ) { return x * 2; } // a comment long enough to wrap in a view 400 wide, "
+                "at four a cell\n";
+    }
+    auto file = std::make_unique<code::MappedText>( held( text ) );
+    file->wait();
+    code::EditText edit( std::move( file ) );
+    Glyphs glyphs;
+    Recording painter;
+    gui::Ui ui( 400.0F, 320.0F );
+    auto made = std::make_unique<code::CodeView>();
+    code::CodeView &view = *made;
+    view.set_glyphs( &glyphs, 2.0F );
+    view.set_font_size( 10.0F );
+    view.set_text( &edit );
+    view.set_language( code::Language::cpp );
+    const code::LspDiagnostic problem{
+        .from = { 3, 0 }, .to = { 3, 3 }, .severity = 2, .message = "w"
+    };
+    view.set_diagnostics( std::span( &problem, 1 ) );
+    ui.set_content( std::move( made ) );
+    ui.layout( painter );
+    static_cast<void>( ui.sign( painter ) );
+    static_cast<void>( ui.pointer( gui::PointerAction::down, 60.0F, 28.0F ) );
+    static_cast<void>( ui.pointer( gui::PointerAction::up, 60.0F, 28.0F ) );
+
+    // One frame as the Stage makes it; true when it drew anything.
+    const auto drawn = [&] {
+        ui.update( 1.0 / 60.0 );
+        ui.layout( painter );
+        const gui::Rectangle changed = ui.sign( painter );
+        return changed.width > 0.0F && changed.height > 0.0F;
+    };
+    const auto asks = [&] {
+        return ui.frame_due() != std::chrono::steady_clock::time_point::max();
+    };
+    // Settled within a few frames (a tap's long-press timer runs out), then
+    // a still second: no frame drawn, none asked for.
+    const auto still_second = [&] {
+        for( int i = 0; i < 60 && ( drawn() || asks() ); ++i ) {
+        }
+        int frames = 0;
+        for( int i = 0; i < 60; ++i ) {
+            frames += drawn() ? 1 : 0;
+        }
+        return frames == 0 && !asks();
+    };
+    CHECK( still_second() );
+    view.set_wrap( true );
+    CHECK( drawn() );
+    CHECK( still_second() );
+    // A key typed: drawn, then still again.
+    CHECK( view.text_input( "q" ) );
+    CHECK( drawn() );
+    CHECK( still_second() );
+}
+
+void sink_selection()
+{
+    // With a key sink (Vim keys) the selection is the editor's: a finger on
+    // where a handle would be does not move it (no handles are drawn).
+    const std::string text = "abcdefgh\nijkl\n";
+    auto file = std::make_unique<code::MappedText>( held( text ) );
+    file->wait();
+    code::EditText edit( std::move( file ) );
+    struct Sink final : code::KeySink
+    {
+            int taps = 0;
+            bool key( app::Key, app::KeyModifiers ) override { return true; }
+            bool text( std::string_view, app::KeyModifiers ) override { return true; }
+            void tapped( gui::TextPosition ) override { ++taps; }
+    } sink;
+
+    Glyphs glyphs;
+    gui::Ui ui( 400.0F, 320.0F );
+    auto made = std::make_unique<code::CodeView>();
+    code::CodeView &view = *made;
+    view.set_glyphs( &glyphs, 2.0F );
+    view.set_font_size( 10.0F );
+    view.set_text( &edit );
+    view.set_key_sink( &sink );
+    ui.set_content( std::move( made ) );
+    Recording painter;
+    ui.layout( painter );
+    view.show_cursor( { 0, 4 }, gui::TextPosition{ 0, 0 } );
+    ui.layout( painter );
+    const float x = view.gutter_width() + ( 4.0F * 4.0F );
+    const float y = 8.0F + 4.0F; // under the line, where the caret's handle would be
+    static_cast<void>( ui.pointer( gui::PointerAction::down, x, y ) );
+    static_cast<void>( ui.pointer( gui::PointerAction::move, x + 30.0F, y + 20.0F ) );
+    static_cast<void>( ui.pointer( gui::PointerAction::up, x + 30.0F, y + 20.0F ) );
+    CHECK( ( view.caret() == gui::TextPosition{ 0, 4 } ) &&
+           ( view.anchor() == gui::TextPosition{ 0, 0 } ) && sink.taps == 0 );
+}
+
+void revealed()
+{
+    // The caret brought into view across as well as down: on a long line,
+    // with a few cells beside it; back at the line's start, scrolled back.
+    const std::string text = std::string( 300, 'a' ) + "\nb\n";
+    auto file = std::make_unique<code::MappedText>( held( text ) );
+    file->wait();
+    code::EditText edit( std::move( file ) );
+
+    Glyphs glyphs;
+    gui::Ui ui( 400.0F, 320.0F );
+    auto made = std::make_unique<code::CodeView>();
+    code::CodeView &view = *made;
+    view.set_glyphs( &glyphs, 2.0F );
+    view.set_font_size( 10.0F );
+    view.set_text( &edit );
+    ui.set_content( std::move( made ) );
+    Recording painter;
+    ui.layout( painter );
+    const float text_width = view.width() - view.gutter_width();
+    const auto in_view = [&]( std::size_t column ) {
+        const float at = ( static_cast<float>( column ) * 4.0F ) - view.scroll_x();
+        return at >= 0.0F && at + 4.0F <= text_width;
+    };
+    CHECK( view.scroll_x() == 0.0F && !in_view( 250 ) );
+
+    view.set_caret( { 0, 250 } );
+    ui.layout( painter );
+    CHECK( view.scroll_x() > 0.0F && in_view( 250 ) && in_view( 254 ) );
+    CHECK( view.key_down( app::Key::end ) );
+    ui.layout( painter );
+    CHECK( ( view.caret() == gui::TextPosition{ 0, 300 } ) && in_view( 300 ) );
+    CHECK( view.key_down( app::Key::home ) );
+    ui.layout( painter );
+    CHECK( view.scroll_x() == 0.0F );
+    // Down onto a short line: back to its start.
+    view.set_caret( { 0, 280 } );
+    ui.layout( painter );
+    view.set_caret( { 1, 1 } );
+    ui.layout( painter );
+    CHECK( view.scroll_x() == 0.0F && in_view( 1 ) );
+}
+
+/// A paint's glyph colours, to compare.
+std::vector<std::array<float, 4>> colours_of( const Recording &painter )
+{
+    std::vector<std::array<float, 4>> out;
+    for( const graphics::Color &c : painter.colours ) {
+        out.push_back( { c.red, c.green, c.blue, c.alpha } );
+    }
+    return out;
+}
+
+/// What a new view of `text`, scrolled to `y`, paints: lexed from nothing.
+std::vector<std::array<float, 4>> fresh_colours( const code::EditText &text, float y )
+{
+    Glyphs glyphs;
+    gui::Ui ui( 400.0F, 320.0F );
+    auto made = std::make_unique<code::CodeView>();
+    code::CodeView &view = *made;
+    view.set_glyphs( &glyphs, 2.0F );
+    view.set_font_size( 10.0F );
+    view.set_model( &text );
+    view.set_language( code::Language::cpp );
+    ui.set_content( std::move( made ) );
+    Recording painter;
+    ui.layout( painter );
+    view.set_scroll( 0.0F, y );
+    ui.paint( painter );
+    return colours_of( painter );
+}
+
+void far_comment()
+{
+    // A comment opened far above the view (past the 200 lines once lexed
+    // for it): the lines in view drawn in it, as they are near the top.
+    std::string text = "/*\n";
+    for( int i = 0; i < 1'000; ++i ) {
+        text += "x = 1;\n";
+    }
+    auto file = std::make_unique<code::MappedText>( held( text ) );
+    file->wait();
+    code::EditText edit( std::move( file ) );
+
+    Glyphs glyphs;
+    gui::Ui ui( 400.0F, 320.0F );
+    auto made = std::make_unique<code::CodeView>();
+    code::CodeView &view = *made;
+    view.set_glyphs( &glyphs, 2.0F );
+    view.set_font_size( 10.0F );
+    view.set_model( &edit );
+    view.set_language( code::Language::cpp );
+    ui.set_content( std::move( made ) );
+    Recording sizing;
+    ui.layout( sizing );
+    // The colours drawn with the view scrolled to `y`, each once.
+    const auto colours_at = [&]( float y ) {
+        view.set_scroll( 0.0F, y );
+        Recording painter;
+        ui.paint( painter );
+        const auto all = colours_of( painter );
+        return std::set<std::array<float, 4>>( all.begin(), all.end() );
+    };
+    const auto near = colours_at( 80.0F );   // lines 10 to 50: the comment and the numbers
+    CHECK( colours_at( 7'000.0F ) == near ); // lines 875 to 915
+
+    // Typed in, in view: still in the comment; the lines above it as they were.
+    const std::uint64_t before = edit.version();
+    static_cast<void>( edit.insert( { 900, 0 }, "y" ) );
+    CHECK( edit.unchanged_lines( before ) == 900 );
+    CHECK( edit.unchanged_lines( edit.version() ) == edit.line_count() );
+    CHECK( colours_at( 7'000.0F ) == near );
+
+    // Closed above the view: code again.
+    static_cast<void>( edit.insert( { 500, 0 }, "*/" ) );
+    CHECK( colours_at( 7'000.0F ) != near );
+    CHECK( colours_at( 80.0F ) == near );
+}
+
+void lexed_view()
+{
+    // The lines in view lexed once and kept: their colours as a new view's
+    // after an edit above them, after a scroll down (only the new lines
+    // lexed), and after the edit is undone.
+    std::string text;
+    for( int i = 0; i < 300; ++i ) {
+        text += "x = 1;\n";
+    }
+    auto file = std::make_unique<code::MappedText>( held( text ) );
+    file->wait();
+    code::EditText edit( std::move( file ) );
+
+    Glyphs glyphs;
+    gui::Ui ui( 400.0F, 320.0F );
+    auto made = std::make_unique<code::CodeView>();
+    code::CodeView &view = *made;
+    view.set_glyphs( &glyphs, 2.0F );
+    view.set_font_size( 10.0F );
+    view.set_model( &edit );
+    view.set_language( code::Language::cpp );
+    ui.set_content( std::move( made ) );
+    Recording sizing;
+    ui.layout( sizing );
+    const auto painted = [&] {
+        Recording painter;
+        ui.paint( painter );
+        return colours_of( painter );
+    };
+
+    const auto plain = painted();
+    CHECK( !plain.empty() && plain == fresh_colours( edit, 0.0F ) );
+    CHECK( painted() == plain );
+
+    // A comment opened at the top: what follows it changes colour.
+    static_cast<void>( edit.insert( { 0, 0 }, "/*" ) );
+    const auto opened = painted();
+    CHECK( opened != plain && opened == fresh_colours( edit, 0.0F ) );
+    for( const float y : { 80.0F, 88.0F, 600.0F, 300.0F } ) {
+        view.set_scroll( 0.0F, y );
+        CHECK( painted() == fresh_colours( edit, y ) );
+    }
+    // Closed again further down: the lines after it back to code.
+    static_cast<void>( edit.insert( { 60, 0 }, "*/" ) );
+    view.set_scroll( 0.0F, 400.0F );
+    CHECK( painted() == fresh_colours( edit, 400.0F ) );
+    view.set_scroll( 0.0F, 440.0F );
+    CHECK( painted() == fresh_colours( edit, 440.0F ) );
+
+    // Undone: the text's colours back.
+    static_cast<void>( edit.undo() );
+    static_cast<void>( edit.undo() );
+    view.set_scroll( 0.0F, 0.0F );
+    CHECK( painted() == plain );
+}
+
+/// A diff and git's porcelain read: whole lines in colours every look has; a
+/// branch, its upstream, each kind of change; commits.
+void git_read()
+{
+    using code::Language;
+    using std::string_view_literals::operator""sv;
+    code::LexState open{};
+    CHECK( code::language_for( "fix.patch" ) == Language::diff );
+    CHECK( same( kinds( Language::diff, "--- a/x", open ), "ttttttt" ) );
+    CHECK( same( kinds( Language::diff, "@@ -1 +1 @@ f", open ), "kkkkkkkkkkk.." ) );
+    CHECK( same( kinds( Language::diff, "-old", open ), "pppp" ) );
+    CHECK( same( kinds( Language::diff, "+new", open ), "ssss" ) );
+    CHECK( same( kinds( Language::diff, " same", open ), "....." ) );
+    CHECK( same( kinds( Language::diff, "\\ No", open ), "cccc" ) && !open.carried() );
+
+    const std::string_view status =
+        "# branch.oid 1234abcd\0# branch.head main\0# branch.upstream origin/main\0"
+        "# branch.ab +2 -1\0"
+        "1 .M N... 100644 100644 100644 aaa bbb src/a file.cpp\0"
+        "2 R. N... 100644 100644 100644 aaa bbb R100 new.cpp\0old.cpp\0"
+        "u UU N... 100644 100644 100644 100644 aaa bbb ccc both.cpp\0"
+        "? notes.txt\0"
+        "x unknown\0"sv;
+    const code::GitStatus read = code::read_git_status( status );
+    CHECK( read.branch == "main" && read.upstream == "origin/main" && read.commit == "1234abcd" );
+    CHECK( read.ahead == 2 && read.behind == 1 && read.changes.size() == 4 );
+    CHECK( read.changes[0].path == "src/a file.cpp" && read.changes[0].staged == '.' &&
+           read.changes[0].unstaged == 'M' &&
+           read.changes[0].kind == code::GitChangeKind::changed );
+    CHECK( read.changes[1].path == "new.cpp" && read.changes[1].from == "old.cpp" &&
+           read.changes[1].staged == 'R' && read.changes[1].kind == code::GitChangeKind::renamed );
+    CHECK( read.changes[2].path == "both.cpp" &&
+           read.changes[2].kind == code::GitChangeKind::unmerged );
+    CHECK( read.changes[3].path == "notes.txt" &&
+           read.changes[3].kind == code::GitChangeKind::untracked );
+    const code::GitStatus fresh =
+        code::read_git_status( "# branch.oid (initial)\0# branch.head (detached)\0"sv );
+    CHECK( fresh.commit.empty() && fresh.branch.empty() && fresh.changes.empty() );
+    CHECK( code::read_git_status( "" ).changes.empty() );
+
+    const std::vector<code::GitCommit> log = code::read_git_log( "abc123\x1f"
+                                                                 "abc\x1f"
+                                                                 "Jo Doe\x1f"
+                                                                 "1700000000\x1f"
+                                                                 "Fix: the save\x1e\n"
+                                                                 "def456\x1f"
+                                                                 "def\x1f"
+                                                                 "Al\x1f"
+                                                                 "1600000000\x1f"
+                                                                 "First\x1e\n" );
+    CHECK( log.size() == 2 && log[0].hash == "abc123" && log[0].short_hash == "abc" );
+    CHECK( log[0].author == "Jo Doe" && log[0].time == 1700000000 &&
+           log[0].subject == "Fix: the save" );
+    CHECK( log[1].subject == "First" && code::read_git_log( "" ).empty() );
+}
+
 int main()
 {
     mapped();
+    ram();
     edited();
+    mirrored();
+    typing_steps();
     lexed();
     language_server();
+    replaced_all();
+    typed_line_ends();
+    words_and_indent();
+    auto_close();
+    indent_tabs();
+    wrapped();
+    wide_characters();
     view();
+    idle();
+    sink_selection();
+    revealed();
+    lexed_view();
+    far_comment();
+    cut_short();
+    build_output();
+    git_read();
     std::puts( "code_test: ok" );
     return 0;
 }

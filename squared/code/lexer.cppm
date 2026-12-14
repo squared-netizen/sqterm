@@ -17,8 +17,13 @@ enum class TokenKind : std::uint8_t {
     function,
 };
 
-/** @brief The languages the lexer knows; plain is every other file. */
-enum class Language : std::uint8_t { plain, cpp, lua, json, python, shell };
+/**
+ * @brief The languages the lexer knows; plain is every other file. A diff
+ * (unified, as git's) is coloured whole lines: headers as types, hunk
+ * places as keywords, added lines as strings, removed ones as preprocessor
+ * lines, so every look already has its colours.
+ */
+enum class Language : std::uint8_t { plain, cpp, lua, json, python, shell, diff };
 
 /** @brief A file's language, by its name's extension (and a few whole names). */
 [[nodiscard]] Language language_for( std::string_view path ) noexcept;
@@ -32,15 +37,36 @@ struct TokenSpan
 };
 
 /**
+ * @brief What a line starts inside, carried from the line before: code, or
+ * a comment or string that a line does not close. 8 bytes, kept a line at a
+ * time by a view.
+ */
+struct LexState
+{
+        enum class Inside : std::uint8_t { code, comment, string };
+        Inside inside = Inside::code;
+        /// Lua's long bracket's level (the `=` in `[==[`); Python's and a
+        /// shell's quote character.
+        std::uint8_t level = 0;
+        /// A C++ raw string's delimiter (`R"end(...)end"`): its length and hash.
+        std::uint8_t length = 0;
+        std::uint32_t delimiter = 0;
+
+        [[nodiscard]] bool carried() const noexcept { return inside != Inside::code; }
+        friend bool operator==( const LexState &, const LexState & ) = default;
+};
+
+/**
  * @brief One line's pieces, for colours before a language server has said
  * (and for a file it does not know): keywords, types, strings, numbers,
  * comments, preprocessor lines, names called. A line at a time, so a view
- * lexes only the lines it shows; `in_comment` carries a block comment (C's
- * slash-star, Lua's --[[ ]]) from one line to the next: true at the start
- * when the line begins inside one, true at the end when it ends inside one.
- * Only the spans that are not text are given, in order.
+ * lexes only the lines it shows; `state` carries what a line leaves open to
+ * the next: a block comment (C's slash-star, Lua's --[[ ]] at any level), a
+ * C++ raw string, a Lua long string, Python's triple-quoted strings and a
+ * shell's quoted ones. It is what the line starts inside, and on return what
+ * the next one does. Only the spans that are not text are given, in order.
  */
-void lex_line( Language language, std::string_view line, bool &in_comment,
+void lex_line( Language language, std::string_view line, LexState &state,
                std::vector<TokenSpan> &out );
 
 } // namespace sq::code

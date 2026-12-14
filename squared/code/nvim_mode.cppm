@@ -5,6 +5,7 @@ export import :edit_text;
 import sq.app;
 import sq.gui;
 import sq.nvim;
+import sq.term;
 import std;
 
 export namespace sq::code
@@ -52,8 +53,11 @@ class NvimMode final : public KeySink
         NvimMode( NvimMode && ) = delete;
         NvimMode &operator=( NvimMode && ) = delete;
 
-        /** @brief nvim started on `options.path`, mirrored into `text`; why not, when it cannot be. */
-        [[nodiscard]] std::optional<std::string> start( const Options &options, EditText &text );
+        /**
+         * @brief nvim started on `options.path`, mirrored into `text`: true when
+         * it did, else why not (`NvimClient::start`'s `PtyError`).
+         */
+        [[nodiscard]] term::PtyResult start( const Options &options, EditText &text );
         [[nodiscard]] bool running() noexcept { return nvim_.running(); }
         void stop() noexcept { nvim_.stop(); }
 
@@ -68,6 +72,17 @@ class NvimMode final : public KeySink
         }
         /** @brief An Ex command (`w`, `e other.cpp`). */
         void command( std::string_view command );
+        /**
+         * @brief Lua run in nvim (`nvim_exec_lua`, no arguments): what it
+         * returns comes to `answer` with the id given here. The app's way to
+         * ask nvim's plugins (sqIDE: nvim-sqide's actions).
+         */
+        std::uint32_t evaluate( std::string_view code );
+        /**
+         * @brief What `evaluate`'s `id` returned, once it came: taken, so a
+         * second call gives nothing. Null when the Lua failed.
+         */
+        [[nodiscard]] std::optional<data::JsonValue> answer( std::uint32_t id );
 
         [[nodiscard]] const nvim::NvimGrid &grid() const noexcept { return nvim_.grid(); }
         [[nodiscard]] nvim::NvimClient &client() noexcept { return nvim_; }
@@ -87,6 +102,9 @@ class NvimMode final : public KeySink
         /// Asked for our channel's id; the Lua sent once it came.
         std::uint32_t channel_asked_ = 0;
         bool attached_ = false;
+        /// `evaluate`'s ids not answered yet; answers come, kept until taken.
+        std::vector<std::uint32_t> evaluating_;
+        std::vector<std::pair<std::uint32_t, data::JsonValue>> answers_;
 };
 
 } // namespace sq::code

@@ -10,6 +10,7 @@ module;
 
 module sq.files;
 
+import sq.errors;
 import std;
 
 namespace sq::files
@@ -37,9 +38,10 @@ struct Descriptor
         }
 };
 
-FileError make_error( FileErrorCode code, std::string message, std::string path )
+/** @brief A failed Result of any T, for `code` and the system's number. */
+std::unexpected<FileError> fail( FileErrorCode code, int system = 0 ) noexcept
 {
-    return FileError{ .code = code, .message = std::move( message ), .path = std::move( path ) };
+    return std::unexpected( FileError{ .code = code, .system = system } );
 }
 
 /** @brief Translate errno into a stable category. */
@@ -70,11 +72,11 @@ FileErrorCode code_from_errno( int value ) noexcept
     }
 }
 
-/** @brief The error errno describes now, for a path. */
-FileError from_errno( std::string path )
+/** @brief The failure errno describes now. */
+std::unexpected<FileError> from_errno() noexcept
 {
     const int value = errno;
-    return make_error( code_from_errno( value ), std::strerror( value ), std::move( path ) );
+    return fail( code_from_errno( value ), value );
 }
 
 /**
@@ -96,13 +98,6 @@ bool escapes_root( std::string_view path ) noexcept
     }
     return false;
 }
-
-/** @brief A resolved path, or why there is none. */
-struct Target
-{
-        std::string path;
-        FileError error;
-};
 
 /** @brief stat a path; false when it does not exist or cannot be read. */
 bool stat_of( const std::string &path, struct stat &status ) noexcept
@@ -144,22 +139,17 @@ namespace
 {
 
 /** @brief Resolve for an operation; writes refuse Internal on every platform. */
-Target target( const PosixFileSystem &files, FileType type, std::string_view path, bool writing )
+errors::Result<std::string, FileErrorCode> target( const PosixFileSystem &files, FileType type,
+                                                   std::string_view path, bool writing )
 {
     if( writing && type == FileType::Internal ) {
-        return { {},
-                 make_error( FileErrorCode::ReadOnly,
-                             "internal storage is read-only on every platform",
-                             std::string{ path } ) };
+        return fail( FileErrorCode::ReadOnly ); // read-only on every platform
     }
     std::string resolved = files.resolve_platform_path( type, path );
     if( resolved.empty() ) {
-        return { {},
-                 make_error( FileErrorCode::NotSupported,
-                             "no root configured for this file type, or path escapes it",
-                             std::string{ path } ) };
+        return fail( FileErrorCode::NotSupported );
     }
-    return { std::move( resolved ), {} };
+    return resolved;
 }
 
 } // namespace
@@ -187,39 +177,35 @@ std::uint64_t PosixFileSystem::length( FileType type, std::string_view path ) co
 
 FileReadResult PosixFileSystem::read( FileType type, std::string_view path ) const
 {
-    Target to = target( *this, type, path, false );
-    if( to.error ) {
-        return { .bytes = {}, .error = std::move( to.error ) };
+    const auto to = target( *this, type, path, false );
+    if( !to.has_value() ) {
+        return std::unexpected( to.error() );
     }
-    const Descriptor file{ ::open( to.path.c_str(), O_RDONLY | O_CLOEXEC ) };
+    const Descriptor file{ ::open( to->c_str(), O_RDONLY | O_CLOEXEC ) };
     struct stat status{};
     if( file.fd < 0 || ::fstat( file.fd, &status ) != 0 ) {
-        return { .bytes = {}, .error = from_errno( std::move( to.path ) ) };
+        return from_errno();
     }
     if( S_ISDIR( status.st_mode ) ) {
-        return { .bytes = {},
-                 .error = make_error( FileErrorCode::IsADirectory, std::strerror( EISDIR ),
-                                      std::move( to.path ) ) };
+        return fail( FileErrorCode::IsADirectory, EISDIR );
     }
-    FileReadResult result;
-    result.bytes.resize( static_cast<std::size_t>( status.st_size ) );
+    std::vector<std::byte> bytes( static_cast<std::size_t>( status.st_size ) );
     std::size_t used = 0;
-    while( used < result.bytes.size() ) {
-        const ssize_t got =
-            ::read( file.fd, result.bytes.data() + used, result.bytes.size() - used );
+    while( used < bytes.size() ) {
+        const ssize_t got = ::read( file.fd, bytes.data() + used, bytes.size() - used );
         if( got < 0 && errno == EINTR ) {
             continue;
         }
         if( got < 0 ) {
-            return { .bytes = {}, .error = from_errno( std::move( to.path ) ) };
+            return from_errno();
         }
         if( got == 0 ) {
             break; // the file shrank since fstat
         }
         used += static_cast<std::size_t>( got );
     }
-    result.bytes.resize( used );
-    return result;
+    bytes.resize( used );
+    return bytes;
 }
 
 namespace
@@ -231,35 +217,81 @@ void unmap( void * /*handle*/, const std::byte *data, std::size_t size ) noexcep
     static_cast<void>( ::munmap( const_cast<std::byte *>( data ), size ) );
 }
 
+/** @brief Give back a copy read into memory; `handle` is the size it was given (the file may have read shorter). */
+void unread( void *handle, const std::byte *data, std::size_t /*size*/ ) noexcept
+{
+    // NOLINTBEGIN(cppcoreguidelines-pro-type-const-cast,performance-no-int-to-ptr): what read_in gave
+    std::allocator<std::byte>{}.deallocate( const_cast<std::byte *>( data ),
+                                            reinterpret_cast<std::uintptr_t>( handle ) );
+    // NOLINTEND(cppcoreguidelines-pro-type-const-cast,performance-no-int-to-ptr)
+}
+
+/**
+ * @brief The file read into memory of its own, for when no guard is free
+ * (MapGuard::most mappings watched already): a copy cannot be cut short.
+ */
+MappedFile read_in( int fd, std::size_t size, int &error ) noexcept
+{
+    std::byte *data = std::allocator<std::byte>{}.allocate( size );
+    std::size_t used = 0;
+    while( used < size ) {
+        const ssize_t got = ::pread( fd, data + used, size - used, static_cast<off_t>( used ) );
+        if( got < 0 && errno == EINTR ) {
+            continue;
+        }
+        if( got < 0 ) {
+            error = errno;
+            std::allocator<std::byte>{}.deallocate( data, size );
+            return {};
+        }
+        if( got == 0 ) {
+            break; // the file shrank since fstat
+        }
+        used += static_cast<std::size_t>( got );
+    }
+    // NOLINTNEXTLINE(performance-no-int-to-ptr): the size given, for unread
+    return MappedFile( { data, used }, false, &unread, reinterpret_cast<void *>( size ) );
+}
+
 } // namespace
 
 MapResult PosixFileSystem::map( FileType type, std::string_view path ) const
 {
-    Target to = target( *this, type, path, false );
-    if( to.error ) {
-        return { .file = {}, .error = std::move( to.error ) };
+    const auto to = target( *this, type, path, false );
+    if( !to.has_value() ) {
+        return std::unexpected( to.error() );
     }
-    const Descriptor file{ ::open( to.path.c_str(), O_RDONLY | O_CLOEXEC ) };
+    const Descriptor file{ ::open( to->c_str(), O_RDONLY | O_CLOEXEC ) };
     struct stat status{};
     if( file.fd < 0 || ::fstat( file.fd, &status ) != 0 ) {
-        return { .file = {}, .error = from_errno( std::move( to.path ) ) };
+        return from_errno();
     }
     if( S_ISDIR( status.st_mode ) ) {
-        return { .file = {},
-                 .error = make_error( FileErrorCode::IsADirectory, std::strerror( EISDIR ),
-                                      std::move( to.path ) ) };
+        return fail( FileErrorCode::IsADirectory, EISDIR );
     }
     const auto size = static_cast<std::size_t>( status.st_size );
     if( size == 0 ) {
-        return { .file = MappedFile( {}, true, nullptr, nullptr ), .error = {} }; // nothing to map
+        return MappedFile( {}, true, nullptr, nullptr ); // nothing to map
     }
     // The descriptor may close once mapped: the mapping keeps the file.
     void *at = ::mmap( nullptr, size, PROT_READ, MAP_PRIVATE, file.fd, 0 );
     if( at == MAP_FAILED ) {
-        return { .file = {}, .error = from_errno( std::move( to.path ) ) };
+        return from_errno();
     }
     const std::span<const std::byte> bytes( static_cast<const std::byte *>( at ), size );
-    return { .file = MappedFile( bytes, true, &unmap, nullptr ), .error = {} };
+    // Watched, so a file cut short under it reads zeros, not a crash
+    // (MappedFile::cut_short says so).
+    errors::MapGuard guard( at, size );
+    if( !guard.watching() ) {
+        unmap( nullptr, bytes.data(), size );
+        int error = 0;
+        MappedFile copy = read_in( file.fd, size, error );
+        if( !copy.valid() ) {
+            return fail( code_from_errno( error ), error );
+        }
+        return copy;
+    }
+    return MappedFile( bytes, true, &unmap, nullptr, std::move( guard ) );
 }
 
 namespace
@@ -305,66 +337,66 @@ void flush_directory_of( const std::string &path ) noexcept
 
 } // namespace
 
-FileError PosixFileSystem::write( FileType type, std::string_view path,
-                                  std::span<const std::byte> bytes, bool append )
+FileResult PosixFileSystem::write( FileType type, std::string_view path,
+                                   std::span<const std::byte> bytes, bool append )
 {
-    Target to = target( *this, type, path, true );
-    if( to.error ) {
-        return std::move( to.error );
+    auto to = target( *this, type, path, true );
+    if( !to.has_value() ) {
+        return std::unexpected( to.error() );
     }
     const int mode = O_WRONLY | O_CREAT | O_CLOEXEC | ( append ? O_APPEND : O_TRUNC );
-    Descriptor file{ ::open( to.path.c_str(), mode, 0644 ) };
+    Descriptor file{ ::open( to->c_str(), mode, 0644 ) };
     if( file.fd < 0 ) {
-        return from_errno( std::move( to.path ) );
+        return from_errno();
     }
     if( !write_all( file.fd, bytes ) ) {
-        return from_errno( std::move( to.path ) );
+        return from_errno();
     }
     // close reports a failed write back, on file systems that delay them
     const int fd = std::exchange( file.fd, -1 );
     if( ::close( fd ) != 0 ) {
-        return from_errno( std::move( to.path ) );
+        return from_errno();
     }
     return {};
 }
 
-FileError PosixFileSystem::write_atomically( FileType type, std::string_view path,
-                                             std::span<const std::byte> bytes )
+FileResult PosixFileSystem::write_atomically( FileType type, std::string_view path,
+                                              std::span<const std::byte> bytes )
 {
-    Target to = target( *this, type, path, true );
-    if( to.error ) {
-        return std::move( to.error );
+    auto to = target( *this, type, path, true );
+    if( !to.has_value() ) {
+        return std::unexpected( to.error() );
     }
-    std::string written = to.path + ".new";
+    const std::string written = *to + ".new";
     Descriptor file{ ::open( written.c_str(), O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0644 ) };
     if( file.fd < 0 ) {
-        return from_errno( std::move( written ) );
+        return from_errno();
     }
     // On storage before the rename: a crash then leaves the old file or the
     // new one, whole.
     bool kept = write_all( file.fd, bytes ) && ::fsync( file.fd ) == 0;
     const int fd = std::exchange( file.fd, -1 );
     kept = ::close( fd ) == 0 && kept;
-    if( !kept || ::rename( written.c_str(), to.path.c_str() ) != 0 ) {
-        FileError error = from_errno( std::move( to.path ) );
+    if( !kept || ::rename( written.c_str(), to->c_str() ) != 0 ) {
+        auto failed = from_errno();
         static_cast<void>( ::unlink( written.c_str() ) );
-        return error;
+        return failed;
     }
-    flush_directory_of( to.path );
+    flush_directory_of( *to );
     return {};
 }
 
-FileError PosixFileSystem::list( FileType type, std::string_view path,
-                                 std::vector<std::string> &names ) const
+FileResult PosixFileSystem::list( FileType type, std::string_view path,
+                                  std::vector<std::string> &names ) const
 {
     names.clear();
-    Target to = target( *this, type, path, false );
-    if( to.error ) {
-        return std::move( to.error );
+    const auto to = target( *this, type, path, false );
+    if( !to.has_value() ) {
+        return std::unexpected( to.error() );
     }
-    DIR *directory = ::opendir( to.path.c_str() );
+    DIR *directory = ::opendir( to->c_str() );
     if( directory == nullptr ) {
-        return from_errno( std::move( to.path ) );
+        return from_errno();
     }
     // The bundle's metadata directory is hidden at Internal's root, as the
     // Android asset backend hides it, so both list the same names.
@@ -379,14 +411,14 @@ FileError PosixFileSystem::list( FileType type, std::string_view path,
     return {};
 }
 
-FileError PosixFileSystem::make_directories( FileType type, std::string_view path )
+FileResult PosixFileSystem::make_directories( FileType type, std::string_view path )
 {
-    Target to = target( *this, type, path, true );
-    if( to.error ) {
-        return std::move( to.error );
+    auto to = target( *this, type, path, true );
+    if( !to.has_value() ) {
+        return std::unexpected( to.error() );
     }
     // Each '/' in turn ends the path for one mkdir; the last one is the end.
-    std::string &whole = to.path;
+    std::string &whole = *to;
     for( std::size_t at = 1; at <= whole.size(); ++at ) {
         if( at < whole.size() && whole[at] != '/' ) {
             continue;
@@ -396,27 +428,26 @@ FileError PosixFileSystem::make_directories( FileType type, std::string_view pat
         const bool failed = ::mkdir( whole.c_str(), 0755 ) != 0 && errno != EEXIST;
         whole[at] = kept;
         if( failed ) {
-            return from_errno( whole.substr( 0, at ) );
+            return from_errno();
         }
     }
     // EEXIST was accepted for every part; the whole must be a directory.
     struct stat status{};
     if( !stat_of( whole, status ) || !S_ISDIR( status.st_mode ) ) {
-        return make_error( FileErrorCode::NotADirectory, std::strerror( ENOTDIR ),
-                           std::move( whole ) );
+        return fail( FileErrorCode::NotADirectory, ENOTDIR );
     }
     return {};
 }
 
-FileError PosixFileSystem::remove( FileType type, std::string_view path )
+FileResult PosixFileSystem::remove( FileType type, std::string_view path )
 {
-    Target to = target( *this, type, path, true );
-    if( to.error ) {
-        return std::move( to.error );
+    auto to = target( *this, type, path, true );
+    if( !to.has_value() ) {
+        return std::unexpected( to.error() );
     }
     // C's remove() unlinks a file or removes an empty directory.
-    if( std::remove( to.path.c_str() ) != 0 ) {
-        return from_errno( std::move( to.path ) );
+    if( std::remove( to->c_str() ) != 0 ) {
+        return from_errno();
     }
     return {};
 }
