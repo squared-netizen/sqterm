@@ -14,9 +14,30 @@ namespace
 
 using files::FileType;
 
-PreferencesError io_error( const files::FileError &error )
+using Code = PreferencesErrorCode;
+
+std::unexpected<PreferencesError> fail( Code code, std::int32_t system = 0,
+                                        std::uint32_t at = 0 ) noexcept
 {
-    return { PreferencesErrorCode::io, error.message.empty() ? error.path : error.message };
+    return std::unexpected( PreferencesError{ code, system, at } );
+}
+
+/** @brief A file error as `code`, keeping its errno. */
+std::unexpected<PreferencesError> fail( Code code, const files::FileError &error ) noexcept
+{
+    return fail( code, error.system );
+}
+
+/** @brief sqcart's refusal as `code`, keeping its code and `at`. */
+std::unexpected<PreferencesError> fail( Code code, const cart::Error &error ) noexcept
+{
+    return fail( code, static_cast<std::int32_t>( error.code ), error.at );
+}
+
+/** @brief A std::filesystem failure as `code`, keeping its value. */
+std::unexpected<PreferencesError> fail( Code code, const std::error_code &ec ) noexcept
+{
+    return fail( code, ec.value() );
 }
 
 /** @brief `name` as a path under the tree, or empty when it would leave it. */
@@ -49,18 +70,6 @@ std::span<const std::byte> bytes_of( std::string_view text )
     return std::as_bytes( std::span( text.data(), text.size() ) );
 }
 
-PreferencesError cart_error( std::string_view doing, const cart::Error &error )
-{
-    return { PreferencesErrorCode::cartridge, std::string( doing ) + ": " + error.message };
-}
-
-PreferencesError fs_error( std::string_view doing, const std::filesystem::path &path,
-                           const std::error_code &ec )
-{
-    return { PreferencesErrorCode::io,
-             std::format( "{} {}: {}", doing, path.string(), ec.message() ) };
-}
-
 /** @brief A folder gone, with what is in it; true when it is not there after. */
 bool clear( const std::filesystem::path &folder )
 {
@@ -77,23 +86,26 @@ std::string field( const data::JsonValue &manifest, std::string_view key )
 }
 
 /** @brief settings.json under `root` (Local), or an empty object when it is not there. */
-std::expected<data::JsonValue, PreferencesError> read_settings( files::FileSystem &files,
-                                                                const std::string &root )
+errors::Result<data::JsonValue, PreferencesErrorCode> read_settings( files::FileSystem &files,
+                                                                     const std::string &root )
 {
     const std::string at = root + "/tree/" + std::string( Preferences::settings_file );
     if( !files.exists( FileType::Local, at ) ) {
         return data::JsonValue( data::JsonValue::Object{} );
     }
     const files::FileReadResult s = files.read( FileType::Local, at );
-    if( !s ) {
-        return std::unexpected( io_error( s.error ) );
+    if( !s.has_value() ) {
+        return fail( Code::SettingsReadFailed, s.error() );
     }
-    data::JsonParseResult p = data::parse_json( text_of( s.bytes ) );
-    if( !p || p.value.object_if() == nullptr ) {
-        return std::unexpected( PreferencesError{ PreferencesErrorCode::invalid_settings,
-                                                  at + " is not one JSON object" } );
+    data::JsonParseResult p = data::parse_json( text_of( *s ) );
+    if( !p.has_value() ) {
+        return fail( Code::InvalidSettings, static_cast<std::int32_t>( p.error().code ),
+                     p.error().at );
     }
-    return std::move( p.value );
+    if( p->object_if() == nullptr ) {
+        return fail( Code::InvalidSettings );
+    }
+    return std::move( *p );
 }
 
 } // namespace
@@ -106,7 +118,7 @@ Preferences::Preferences( files::FileSystem &files, std::string id, std::string 
     , settings_( std::move( settings ) )
 {}
 
-std::expected<Preferences, PreferencesError>
+errors::Result<Preferences, PreferencesErrorCode>
 Preferences::open( files::FileSystem &files, std::string_view app_id, std::string_view folder )
 {
     const std::string id = "preferences." + std::string( app_id );
@@ -117,8 +129,9 @@ Preferences::open( files::FileSystem &files, std::string_view app_id, std::strin
     if( !files.exists( FileType::Local, manifest ) ) {
         // Made, empty: the manifest sqcart 3.0 reads, and no settings.
         for( const std::string &dir : { root + "/SQ-INF", root + "/tree" } ) {
-            if( const files::FileError e = files.make_directories( FileType::Local, dir ) ) {
-                return std::unexpected( io_error( e ) );
+            if( const files::FileResult made = files.make_directories( FileType::Local, dir );
+                !made.has_value() ) {
+                return fail( Code::MakeFolderFailed, made.error() );
             }
         }
         data::JsonValue::Object m;
@@ -131,31 +144,30 @@ Preferences::open( files::FileSystem &files, std::string_view app_id, std::strin
         m.emplace( "title", data::JsonValue( std::string( app_id ) + " preferences" ) );
         const data::JsonWriteResult text = data::write_json(
             data::JsonValue( std::move( m ) ), { .pretty = true, .newline_at_end = true } );
-        if( const files::FileError e =
-                files.write_atomically( FileType::Local, manifest, bytes_of( text.text ) ) ) {
-            return std::unexpected( io_error( e ) );
+        if( const files::FileResult written =
+                files.write_atomically( FileType::Local, manifest, bytes_of( *text ) );
+            !written.has_value() ) {
+            return fail( Code::ManifestWriteFailed, written.error() );
         }
         return Preferences( files, id, root, data::JsonValue( data::JsonValue::Object{} ) );
     }
 
     const files::FileReadResult read = files.read( FileType::Local, manifest );
-    if( !read ) {
-        return std::unexpected( io_error( read.error ) );
+    if( !read.has_value() ) {
+        return fail( Code::ManifestReadFailed, read.error() );
     }
-    const data::JsonParseResult parsed = data::parse_json( text_of( read.bytes ) );
-    const data::JsonValue *k = parsed ? parsed.value.find( "kind" ) : nullptr;
+    const data::JsonParseResult parsed = data::parse_json( text_of( *read ) );
+    const data::JsonValue *k = parsed.has_value() ? parsed->find( "kind" ) : nullptr;
     if( k == nullptr || k->string_if() == nullptr || *k->string_if() != kind ) {
-        return std::unexpected(
-            PreferencesError{ PreferencesErrorCode::not_preferences,
-                              manifest + " is not a preferences cartridge's manifest" } );
+        return fail( Code::NotPreferences );
     }
     std::string found = id;
-    if( const data::JsonValue *i = parsed.value.find( "id" ); i != nullptr && i->string_if() ) {
+    if( const data::JsonValue *i = parsed->find( "id" ); i != nullptr && i->string_if() ) {
         found = *i->string_if();
     }
 
     auto values = read_settings( files, root );
-    if( !values ) {
+    if( !values.has_value() ) {
         return std::unexpected( values.error() );
     }
     return Preferences( files, std::move( found ), root, std::move( *values ) );
@@ -232,17 +244,17 @@ std::vector<std::string> Preferences::keys() const
     return out;
 }
 
-PreferencesError Preferences::set( std::string_view key, data::JsonValue value )
+PreferencesResult Preferences::set( std::string_view key, data::JsonValue value )
 {
     if( key.empty() ) {
-        return { PreferencesErrorCode::invalid_key, "a setting's key is empty" };
+        return fail( Code::InvalidKey );
     }
     data::JsonValue::Object *o = settings_.object_if();
     ( *o )[std::string( key )] = std::move( value );
     return save();
 }
 
-PreferencesError Preferences::reset( std::string_view key )
+PreferencesResult Preferences::reset( std::string_view key )
 {
     data::JsonValue::Object *o = settings_.object_if();
     const auto at = o->find( key );
@@ -253,24 +265,25 @@ PreferencesError Preferences::reset( std::string_view key )
     return save();
 }
 
-PreferencesError Preferences::reset_all()
+PreferencesResult Preferences::reset_all()
 {
     settings_ = data::JsonValue( data::JsonValue::Object{} );
     return save();
 }
 
-PreferencesError Preferences::save()
+PreferencesResult Preferences::save()
 {
     ++generation_;
     const data::JsonWriteResult text =
         data::write_json( settings_, { .pretty = true, .newline_at_end = true } );
-    if( text.error ) {
-        return { PreferencesErrorCode::invalid_settings, text.error.message };
+    if( !text.has_value() ) {
+        return fail( Code::SettingsNotJson, static_cast<std::int32_t>( text.error().code ) );
     }
     const std::string at = folder_ + "/tree/" + std::string( settings_file );
-    if( const files::FileError e =
-            files_->write_atomically( FileType::Local, at, bytes_of( text.text ) ) ) {
-        return io_error( e );
+    if( const files::FileResult written =
+            files_->write_atomically( FileType::Local, at, bytes_of( *text ) );
+        !written.has_value() ) {
+        return fail( Code::SettingsWriteFailed, written.error() );
     }
     return {};
 }
@@ -287,43 +300,42 @@ files::FileReadResult Preferences::read( std::string_view name ) const
 {
     const std::string at = path( name );
     if( at.empty() ) {
-        files::FileReadResult r;
-        r.error = { files::FileErrorCode::InvalidPath, "not a name in the preferences' tree",
-                    std::string( name ) };
-        return r;
+        // not a name in the preferences' tree
+        return std::unexpected( files::FileError{ .code = files::FileErrorCode::InvalidPath } );
     }
     return files_->read( FileType::Local, at );
 }
 
-PreferencesError Preferences::write( std::string_view name, std::span<const std::byte> bytes )
+PreferencesResult Preferences::write( std::string_view name, std::span<const std::byte> bytes )
 {
     const std::string at = path( name );
     if( at.empty() ) {
-        return { PreferencesErrorCode::invalid_name,
-                 std::string( name ) + ": not a name in the preferences' tree" };
+        return fail( Code::InvalidName );
     }
     if( const std::size_t slash = at.rfind( '/' ); slash != std::string::npos ) {
-        if( const files::FileError e =
-                files_->make_directories( FileType::Local, at.substr( 0, slash ) ) ) {
-            return io_error( e );
+        const std::string_view directory = std::string_view( at ).substr( 0, slash );
+        if( const files::FileResult made = files_->make_directories( FileType::Local, directory );
+            !made.has_value() ) {
+            return fail( Code::FileWriteFailed, made.error() );
         }
     }
-    if( const files::FileError e = files_->write_atomically( FileType::Local, at, bytes ) ) {
-        return io_error( e );
+    if( const files::FileResult written = files_->write_atomically( FileType::Local, at, bytes );
+        !written.has_value() ) {
+        return fail( Code::FileWriteFailed, written.error() );
     }
     ++generation_;
     return {};
 }
 
-PreferencesError Preferences::remove( std::string_view name )
+PreferencesResult Preferences::remove( std::string_view name )
 {
     const std::string at = path( name );
     if( at.empty() ) {
-        return { PreferencesErrorCode::invalid_name,
-                 std::string( name ) + ": not a name in the preferences' tree" };
+        return fail( Code::InvalidName );
     }
-    if( const files::FileError e = files_->remove( FileType::Local, at ) ) {
-        return io_error( e );
+    if( const files::FileResult removed = files_->remove( FileType::Local, at );
+        !removed.has_value() ) {
+        return fail( Code::FileRemoveFailed, removed.error() );
     }
     ++generation_;
     return {};
@@ -340,7 +352,7 @@ std::vector<std::string> Preferences::list( std::string_view folder ) const
         at += "/" + relative;
     }
     std::vector<std::string> names;
-    if( files_->list( FileType::Local, at, names ) ) {
+    if( !files_->list( FileType::Local, at, names ).has_value() ) {
         return {};
     }
     std::ranges::sort( names );
@@ -349,11 +361,11 @@ std::vector<std::string> Preferences::list( std::string_view folder ) const
 
 // ---- export and import ---------------------------------------------------------------------------
 
-PreferencesError Preferences::export_to( const std::filesystem::path &cartridge ) const
+PreferencesResult Preferences::export_to( const std::filesystem::path &cartridge ) const
 {
     const std::string root = files_->resolve_platform_path( FileType::Local, folder_ );
     if( root.empty() ) {
-        return { PreferencesErrorCode::io, folder_ + " has no path on this platform" };
+        return fail( Code::NoPlatformPath );
     }
     // Packed beside it, then renamed over it: a cartridge there already is
     // replaced only by a whole one (sq.drive's pack makes only a new one).
@@ -361,24 +373,25 @@ PreferencesError Preferences::export_to( const std::filesystem::path &cartridge 
     part += ".part";
     std::error_code ec;
     std::filesystem::remove( part, ec );
-    if( const auto packed = drive::pack( root, part ); !packed ) {
+    if( const auto packed = drive::pack( root, part ); !packed.has_value() ) {
         std::filesystem::remove( part, ec );
-        return cart_error( "packing " + cartridge.string(), packed.error() );
+        return fail( Code::PackFailed, packed.error() );
     }
     std::filesystem::rename( part, cartridge, ec );
     if( ec ) {
-        const PreferencesError e = fs_error( "renaming over", cartridge, ec );
+        const auto renamed = fail( Code::RenameFailed, ec );
         std::filesystem::remove( part, ec );
-        return e;
+        return renamed;
     }
     return {};
 }
 
-PreferencesError Preferences::import_from( const std::filesystem::path &cartridge, ImportMode mode )
+PreferencesResult Preferences::import_from( const std::filesystem::path &cartridge,
+                                            ImportMode mode )
 {
     const std::string platform = files_->resolve_platform_path( FileType::Local, folder_ );
     if( platform.empty() ) {
-        return { PreferencesErrorCode::io, folder_ + " has no path on this platform" };
+        return fail( Code::NoPlatformPath );
     }
     const std::filesystem::path root( platform );
     // Exploded beside the folder (the same file system, so the swap is a
@@ -386,31 +399,29 @@ PreferencesError Preferences::import_from( const std::filesystem::path &cartridg
     const std::string staged = folder_ + ".import";
     const std::filesystem::path staging = files_->resolve_platform_path( FileType::Local, staged );
     if( staging.empty() || !clear( staging ) ) {
-        return { PreferencesErrorCode::io, "cannot clear " + staging.string() };
+        return fail( Code::StagingNotCleared );
     }
     const auto discard = [&staging] { static_cast<void>( clear( staging ) ); };
-    if( const auto exploded = drive::explode( cartridge, staging ); !exploded ) {
+    if( const auto exploded = drive::explode( cartridge, staging ); !exploded.has_value() ) {
         discard();
-        return cart_error( "reading " + cartridge.string(), exploded.error() );
+        return fail( Code::ExplodeFailed, exploded.error() );
     }
     const files::FileReadResult read =
         files_->read( FileType::Local, staged + "/SQ-INF/manifest.json" );
     const data::JsonParseResult manifest =
-        read ? data::parse_json( text_of( read.bytes ) ) : data::JsonParseResult{};
-    if( !manifest || field( manifest.value, "kind" ) != kind ) {
+        read.has_value() ? data::parse_json( text_of( *read ) ) : data::JsonParseResult{};
+    if( !manifest.has_value() || field( *manifest, "kind" ) != kind ) {
         discard();
-        return { PreferencesErrorCode::not_preferences,
-                 cartridge.string() + " is not a preferences cartridge" };
+        return fail( Code::NotPreferences );
     }
-    if( const std::string from = field( manifest.value, "id" ); from != id_ ) {
+    if( const std::string from = field( *manifest, "id" ); from != id_ ) {
         discard();
-        return { PreferencesErrorCode::another_app,
-                 std::format( "{} is {}, not {}", cartridge.string(), from, id_ ) };
+        return fail( Code::AnotherApp );
     }
     auto incoming = read_settings( *files_, staged );
-    if( !incoming ) {
+    if( !incoming.has_value() ) {
         discard();
-        return incoming.error();
+        return std::unexpected( incoming.error() );
     }
 
     std::error_code ec;
@@ -420,19 +431,19 @@ PreferencesError Preferences::import_from( const std::filesystem::path &cartridg
         old += ".old";
         if( !clear( old ) ) {
             discard();
-            return { PreferencesErrorCode::io, "cannot clear " + old.string() };
+            return fail( Code::MoveAsideFailed );
         }
         std::filesystem::rename( root, old, ec );
         if( ec ) {
             discard();
-            return fs_error( "moving aside", root, ec );
+            return fail( Code::MoveAsideFailed, ec );
         }
         std::filesystem::rename( staging, root, ec );
         if( ec ) {
             std::error_code back;
             std::filesystem::rename( old, root, back );
             discard();
-            return fs_error( "moving in", root, ec );
+            return fail( Code::MoveInFailed, ec );
         }
         static_cast<void>( clear( old ) );
         settings_ = std::move( *incoming );
@@ -448,7 +459,7 @@ PreferencesError Preferences::import_from( const std::filesystem::path &cartridg
                            ec );
     discard();
     if( ec ) {
-        return fs_error( "copying into", root / "tree", ec );
+        return fail( Code::CopyInFailed, ec );
     }
     data::JsonValue::Object merged;
     if( const data::JsonValue::Object *mine = settings_.object_if(); mine != nullptr ) {

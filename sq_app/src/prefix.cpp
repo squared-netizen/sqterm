@@ -68,17 +68,17 @@ void stage_packages(sq::files::FileSystem& files, Places& places) {
     places.staged.clear();
     places.index.clear();
     const sq::files::FileReadResult index = files.read(FileType::Internal, index_asset);
-    if (!index) {
+    if (!index.has_value()) {
         return;  // a build with no packages (packages/build.sh was not run)
     }
-    const std::string_view text = as_text(index.bytes);
+    const std::string_view text = as_text(*index);
     if (!text.starts_with(index_header)) {
         std::fprintf(stderr, "sqterm: %.*s is not a package index\n",
                      static_cast<int>(index_asset.size()), index_asset.data());
         return;
     }
     if (const sq::files::FileReadResult installed = files.read(FileType::Local, installed_file);
-        installed && as_text(installed.bytes) == text) {
+        installed.has_value() && as_text(*installed) == text) {
         return;  // installed already: nothing copied
     }
     static_cast<void>(files.make_directories(FileType::Local, cache_directory));
@@ -105,20 +105,20 @@ void stage_packages(sq::files::FileSystem& files, Places& places) {
         const std::string copy = std::string(cache_directory) + "/" + std::string(word[2]);
         // Stored uncompressed in the APK (SQ_STORED has zst): mapped, then written out.
         sq::files::MapResult mapped = files.map(FileType::Internal, asset);
-        sq::files::FileError wrote;
-        if (mapped) {
-            wrote = files.write(FileType::Local, copy, mapped.file.bytes(), false);
+        sq::files::FileResult wrote;
+        if (mapped.has_value()) {
+            wrote = files.write(FileType::Local, copy, mapped->bytes(), false);
         } else {
             const sq::files::FileReadResult read = files.read(FileType::Internal, asset);
-            if (!read) {
+            if (!read.has_value()) {
                 std::fprintf(stderr, "sqterm: %s is not in the APK\n", asset.c_str());
                 continue;
             }
-            wrote = files.write(FileType::Local, copy, read.bytes, false);
+            wrote = files.write(FileType::Local, copy, *read, false);
         }
-        if (wrote) {
+        if (!wrote.has_value()) {
             std::fprintf(stderr, "sqterm: cannot copy %s: %s\n", asset.c_str(),
-                         wrote.message.c_str());
+                         wrote.error().what());
             continue;
         }
         places.staged.push_back({.name = std::string(word[0]) + " " + std::string(word[1]),

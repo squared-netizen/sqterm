@@ -117,20 +117,24 @@ local function only(cond, files) return cond and files or {} end
 
 -- The order is make's (Makefile): what a module depends on comes first.
 module("math", {})
-module("data", {yyjson, zstd})
+-- What went wrong, said one way, and the guard on mapped files: every module's
+-- errors (sq.data's and sq.files' first), and the crash handlers (sq.dev's) ask it first.
+module("errors", {})
+module("data", {"errors", yyjson, zstd})
 libs.zstd = zstd
 module("time", {})
-module("dev", {})
+module("dev", {"errors"})
 local files_srcs = {}
 for _, f in ipairs(sources(root .. "/files")) do
   if platform == "android" or not f:match("/android_[^/]*$") then files_srcs[#files_srcs + 1] = f end
 end
 libs.files = library{name = "squared_files",
                      srcs = join(without_tests(glob(root .. "/files/**/*.cppm")), files_srcs),
+                     deps = {libs.errors},
                      flags = {cxx, "-I" .. root .. "/files/src"}, public = {flags = shared}}
 listed[#listed + 1] = "files"
-module("assets", {"files"})
-module("graphics", {"dev", "math", "files", stb}, glob(root .. "/graphics/src/" .. graphics .. "/*.cpp"))
+module("assets", {"errors", "files"})
+module("graphics", {"dev", "errors", "math", "files", stb}, glob(root .. "/graphics/src/" .. graphics .. "/*.cpp"))
 if graphics == "gles" then module("gles", {"graphics"}) end
 module("keys", {})
 module("app", {"keys", "graphics", "files", "assets"})
@@ -138,8 +142,8 @@ module("messaging", {"time"})
 module("gui", {"app", "graphics", "math", "data", "dev", "files", "messaging"})
 module("console", {"app", "dev", "messaging", "time"},
        only(graphics == "gles", glob(root .. "/console/src/gles/*.cpp")))
-module("term", {"keys"})
-module("font", {freetype}, {}, {flags = freetype_includes})
+module("term", {"errors", "keys"})
+module("font", {"errors", freetype}, {}, {flags = freetype_includes})
 -- The stage bakes its skin's font (default.ttf) with sq.font.
 module("stage", {"app", "gui", "graphics", "assets", "dev", "files", "messaging", "data", "time", "math",
                  "font"})
@@ -186,7 +190,7 @@ libs.add_module = function(name, dir, deps) return module(name, deps, {}, {dir =
 -- The umbrella: `import squared;`, and every library in one dependency.
 local every = {}
 for _, name in ipairs({"stage", "console", "term", "font", "gui", "messaging", "time", "app",
-                       "gles", "assets", "graphics", "files", "dev", "data", "math", "keys"}) do
+                       "gles", "assets", "graphics", "files", "dev", "data", "errors", "math", "keys"}) do
   if libs[name] then every[#every + 1] = libs[name] end
 end
 libs.all = library{name = "squared", srcs = {root .. "/squared.cppm"}, deps = every, flags = cxx,

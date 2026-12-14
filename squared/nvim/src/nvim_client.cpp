@@ -12,10 +12,10 @@ NvimClient::~NvimClient()
     stop();
 }
 
-std::optional<std::string> NvimClient::start( const Options &options )
+term::PtyResult NvimClient::start( const Options &options )
 {
     if( reader_.joinable() ) {
-        return "nvim is running already";
+        return std::unexpected( term::PtyError{ .code = term::PtyErrorCode::already_running } );
     }
     std::vector<std::string_view> arguments{ "--embed" };
     for( const std::string &a : options.arguments ) {
@@ -28,14 +28,14 @@ std::optional<std::string> NvimClient::start( const Options &options )
     config.arguments = arguments;
     config.environment = environment;
     config.directory = options.directory;
-    if( const term::PtyError error = process_.spawn( config ) ) {
-        return "nvim could not be started (errno " + std::to_string( error.system_error ) + ")";
+    if( term::PtyResult started = process_.spawn( config ); !started.has_value() ) {
+        return started;
     }
     stopping_ = false;
     ended_ = false;
     reader_ = std::thread( [this] { read_loop(); } );
     writer_ = std::thread( [this] { write_loop(); } );
-    return std::nullopt;
+    return {};
 }
 
 std::uint32_t NvimClient::attach( std::uint16_t columns, std::uint16_t rows, UiOptions options )
@@ -120,8 +120,8 @@ std::vector<data::RpcMessage> NvimClient::poll()
     if( bytes.empty() || !broken_.empty() ) {
         return out;
     }
-    if( const data::JsonError error = rpc_.feed( bytes ) ) {
-        broken_ = error.message.empty() ? "nvim's output is not msgpack-RPC" : error.message;
+    if( const data::JsonResult fed = rpc_.feed( bytes ); !fed.has_value() ) {
+        broken_ = std::string( "nvim's output is not msgpack-RPC: " ) + fed.error().what();
     }
     for( data::RpcMessage &m : rpc_.take_messages() ) {
         if( m.kind == data::RpcMessage::Kind::notification && m.method == "redraw" ) {

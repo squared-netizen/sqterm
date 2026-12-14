@@ -7,6 +7,14 @@ import std;
 export namespace sq::code
 {
 
+/** @brief Text from `from` up to `to` replaced by `text`, the positions as before any edit. */
+struct TextEdit
+{
+        gui::TextPosition from;
+        gui::TextPosition to;
+        std::string text;
+};
+
 /**
  * @brief A file's lines, edited: the file mapped (MappedText) and the lines
  * edited laid over it, so a file of any size opens at once and an edit
@@ -19,10 +27,15 @@ export namespace sq::code
  * TextBuffer's do. Edits wait for the file's lines all to be found
  * (`ready`): a file a second's walk long.
  *
- * `save` writes the text beside the file and renames it over it, so the
- * mapping (the old file, now unlinked) stays good, and a crash leaves the
- * old file or the new, never half of one. Lines are written with the
- * ending the file's first line had ("\r\n" or "\n").
+ * `save` writes the text beside the file, flushes it to the disk, and
+ * renames it over it, so the mapping (the old file, now unlinked) stays
+ * good, and a crash or a power cut leaves the old file or the new, never
+ * half of one. The file keeps its permissions (a script stays executable),
+ * and a symbolic link stays a link: its target is written. A file with more
+ * than one hard link gets a name of its own. Lines are written with the
+ * ending the file's first line had ("\r\n" or "\n"). A file cut short on
+ * the disk while open (`file().cut_short()`) is not saved: its unedited
+ * lines read as zeros; reload it first.
  *
  * UI thread only (the MappedText's own thread aside).
  */
@@ -37,16 +50,39 @@ class EditText final : public gui::TextModel
         [[nodiscard]] std::size_t line_count() const noexcept override;
         [[nodiscard]] std::string_view line( std::size_t index ) const noexcept override;
         [[nodiscard]] std::uint64_t version() const noexcept override;
+        /** @brief Known for the last `recent_edits` edits (a view's colours kept above them). */
+        [[nodiscard]] std::size_t unchanged_lines( std::uint64_t since ) const noexcept override;
 
         /** @brief Every line of the file found: it can be edited. */
         [[nodiscard]] bool ready() const noexcept;
         /** @brief The file under it (its size, how far it is found). */
         [[nodiscard]] const MappedText &file() const noexcept { return *file_; }
 
-        /** @brief `text` put in at `at` (kept inside the text); where it ends. One undo step. */
+        /**
+         * @brief `text` put in at `at` (kept inside the text); where it ends.
+         * One undo step, but typing on from where the last insert ended
+         * (one line, a word at a time: a space starts the next) adds to it.
+         */
         gui::TextPosition insert( gui::TextPosition at, std::string_view text );
-        /** @brief From `from` up to `to` (either order) taken out. One undo step. */
+        /**
+         * @brief From `from` up to `to` (either order) taken out. One undo
+         * step, but erasing on back from where the last erase began (one
+         * line, as Backspace does) adds to it.
+         */
         void erase( gui::TextPosition from, gui::TextPosition to );
+        /**
+         * @brief From `from` up to `to` (either order) taken out and `text`
+         * put in its place, as one undo step (typing over a selection);
+         * where it ends. Typing on from there adds to the step.
+         */
+        gui::TextPosition replace_range( gui::TextPosition from, gui::TextPosition to,
+                                         std::string_view text );
+        /**
+         * @brief Edits that do not overlap (a formatter's, a rename's), all
+         * made as one undo step; where the last ends. None when there are
+         * none or two overlap: nothing is changed then.
+         */
+        std::optional<gui::TextPosition> replace_all( std::span<const TextEdit> edits );
         /** @brief From `from` up to `to` (either order), lines joined by '\n'. */
         [[nodiscard]] std::string range( gui::TextPosition from, gui::TextPosition to ) const;
         [[nodiscard]] gui::TextPosition clamp( gui::TextPosition at ) const noexcept;
@@ -71,6 +107,8 @@ class EditText final : public gui::TextModel
          * another editor that owns the text changed them (Vim mode: nvim's
          * buffer, mirrored). No undo step (the other editor keeps its own);
          * told to `set_on_edit` as an edit is. A first past the end adds.
+         * Lines at either end that are as they were are left alone: lines
+         * all as they were change nothing (not even `modified`).
          */
         void replace_lines( std::size_t first, std::size_t count, std::vector<std::string> lines );
         /** @brief The text is as its file now (the other editor wrote it). */
@@ -85,7 +123,11 @@ class EditText final : public gui::TextModel
         {
             return saved_ != state() || saved_outside_ != outside_;
         }
-        /** @brief Written to `path` (beside it, then renamed over it); false, with `why`, when not. */
+        /**
+         * @brief Written to `path` (beside it, flushed, then renamed over
+         * it; a link's target, with its permissions); false, with `why`,
+         * when not.
+         */
         bool save( const std::string &path, std::string &why );
 
     private:
@@ -104,11 +146,17 @@ class EditText final : public gui::TextModel
                 /// Which state of the text it leads to (0: as opened).
                 std::uint64_t id = 0;
         };
-        /// The state the text is in: the last edit's, 0 as opened.
+        /// The state the text is in: the last edit's, 0 as opened (or the
+        /// last edit let go of, past the most undo keeps).
         [[nodiscard]] std::uint64_t state() const noexcept
         {
-            return undo_.empty() ? 0 : undo_.back().id;
+            return undo_.empty() ? floor_ : undo_.back().id;
         }
+        /// The last undo step, when a new edit may add to it: no redo kept,
+        /// and it is not the saved state (which must stay as it was saved).
+        [[nodiscard]] Edit *last_open() noexcept;
+        /// A new undo step kept; the oldest let go of past the most kept.
+        void keep( Edit edit );
 
         /// Lines [`first`, `first + count`) replaced by `lines`.
         void replace( std::size_t first, std::size_t count, std::vector<std::string> lines );
@@ -138,10 +186,21 @@ class EditText final : public gui::TextModel
         void *edited_context_ = nullptr;
         std::uint64_t next_id_ = 0;
         std::uint64_t saved_ = 0;
+        /// The state the text is in with every kept edit undone.
+        std::uint64_t floor_ = 0;
         std::vector<Edit> undo_;
         std::vector<Edit> redo_;
         /// How many edits have been made, undone ones too: the version's part.
         std::uint64_t changes_ = 0;
+        static constexpr std::size_t recent_edits = 16;
+        /// The first line edit `n` changed, at `n % recent_edits`.
+        std::array<std::size_t, recent_edits> recent_{};
+        /// Edit `changes_` made from line `first` on.
+        void changed( std::size_t first ) noexcept
+        {
+            recent_[static_cast<std::size_t>( changes_ % recent_edits )] = first;
+            ++changes_;
+        }
 };
 
 } // namespace sq::code

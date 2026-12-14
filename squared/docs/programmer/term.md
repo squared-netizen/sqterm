@@ -31,6 +31,7 @@ Developer counterpart: [../developer/term.md](../developer/term.md)
 | `TerminalEvents` | `squared/term/terminal_events.cppm` | The bell rang; the title changed |
 | `Pty` | `squared/term/pty.cppm` | A program in a pseudo-terminal: start it, read what it writes, write keys, resize, see it end, hang up |
 | `PipedProcess` | `squared/term/piped_process.cppm` | A program on pipes, not a terminal (`nvim --embed`): its stdin written, its stdout and stderr read, see it end, end it (1.39.0) |
+| `run_to_end`, `RunOutput`, `RunLimits` | `squared/term/piped_process.cppm` | A short command run whole on pipes (`git status`): its stdout and stderr read to their end, how it ended; ended when it runs longer or writes more than its limits. Blocks: a model's or a worker's thread |
 | `PtyConfig` | `squared/term/pty_config.cppm` | The program (a path, or a name looked up on PATH), arguments, environment, directory, and the terminal's size |
 | `PtyError`, `PtyErrorCode` | `squared/term/pty_error.cppm` | Why starting it failed: the step, and its `errno` |
 | `ProcessExit` | `squared/term/process_exit.cppm` | How it ended: the exit code, or the signal |
@@ -45,8 +46,8 @@ Developer counterpart: [../developer/term.md](../developer/term.md)
 ```cpp
 sq::term::Terminal terminal{ { .columns = 80, .rows = 24 } };
 sq::term::Pty shell;
-if( const auto error = shell.spawn( { .program = "/system/bin/sh" } ) ) {
-    report( error.what() );
+if( const auto started = shell.spawn( { .program = "/system/bin/sh" } ); !started.has_value() ) {
+    report( started.error().what() );
 }
 std::array<std::byte, 4096> buffer;
 terminal.feed( { buffer.data(), shell.read( buffer ) } );   // any piece of the stream
@@ -129,9 +130,10 @@ reach the program.
 ```cpp
 sq::term::Pty shell;
 const std::array<std::string_view, 2> environment{ "TERM=sqterm", "HOME=/data/..." };
-if( const auto error = shell.spawn( { .program = "/system/bin/sh", .environment = environment,
-                                      .columns = 80, .rows = 24 } ) ) {
-    report( error.what(), error.system_error );
+if( const auto started = shell.spawn( { .program = "/system/bin/sh", .environment = environment,
+                                        .columns = 80, .rows = 24 } );
+    !started.has_value() ) {
+    report( started.error().what(), started.error().system );
 }
 shell.write( "ls\r" );                         // keys: Enter is \r, Ctrl-C is \x03
 if( shell.wait_readable( 16 ) ) {
@@ -143,7 +145,7 @@ if( const auto exit = shell.poll_exit() ) { /* exit->code, or exit->signal */ }
 
 | Call | Does |
 |---|---|
-| `spawn(config)` | starts `config.program` (a path such as `/system/bin/sh` or `./run.sh`, or a name such as `zsh`, looked up on PATH as a shell does: the given environment's PATH, else this process's) with `config.arguments` after its name, in a new session with the pty as its terminal, sized `columns` x `rows`. `environment` empty: this process's own; `directory` empty: this process's. An error (true) when it could not |
+| `spawn(config)` | starts `config.program` (a path such as `/system/bin/sh` or `./run.sh`, or a name such as `zsh`, looked up on PATH as a shell does: the given environment's PATH, else this process's) with `config.arguments` after its name, in a new session with the pty as its terminal, sized `columns` x `rows`. `environment` empty: this process's own; `directory` empty: this process's. `PtyResult`: true when it started, else why not |
 | `read(into)` | what the program wrote, up to `into.size()` bytes; 0 when nothing waits. Never blocks |
 | `write(bytes, timeout_ms)`, `write(text, timeout_ms)` | sends keys or a paste; waits for room up to `timeout_ms` (1000) in all and returns how many bytes went |
 | `resize(columns, rows)` | the new size; the program gets SIGWINCH |
@@ -153,10 +155,11 @@ if( const auto exit = shell.poll_exit() ) { /* exit->code, or exit->signal */ }
 | `hang_up()` | ends the program: SIGHUP to its process group, SIGKILL after 200 ms if it is still there; closes the pty. The destructor does it |
 | `fd()`, `pid()` | the pty, to wait on with poll alongside other things; the program's process |
 
-Failure modes, returned by `spawn` (`PtyError::code`): `already_running`
+`PtyError` is `sq::errors::Error<PtyErrorCode>` ([errors.md](errors.md)).
+Failure modes, in `spawn`'s `.error().code`: `already_running`
 (this `Pty` has a program that has not ended), `no_program` (empty),
 `open_master`, `open_slave`, `fork`, each with its `errno` in
-`system_error`; `what()` says it in words. A program that cannot be run (or
+`.error().system`; `what()` says it in words. A program that cannot be run (or
 a name not on PATH) is not one of them: the process was made, so it writes
 `pty: cannot run <program>: <why>` to the terminal and exits with 127. On
 Android 10 and later the "why" for a program in an app's own folder is

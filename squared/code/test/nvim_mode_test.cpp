@@ -1,11 +1,13 @@
 // NvimMode against a real `nvim --embed --clean` (skipped when there is no
 // nvim on PATH): a file's lines mirrored as nvim edits them (dd, an insert,
 // undo), the cursor and the caret's shape as the mode changes, visual mode's
-// selection, a tap moving nvim's cursor, a write marking the text saved.
+// selection (a character of more than one byte whole), a tap moving nvim's
+// cursor, a write marking the text saved.
 
 #include <stdio.h>
 
 import sq.code;
+import sq.data;
 import sq.files;
 import sq.gui;
 import sq.app;
@@ -74,8 +76,8 @@ int main()
                                  .local_root = dir.string(),
                                  .external_root = dir.string() } );
     files::MapResult mapped = fs.map( files::FileType::Absolute, file.string() );
-    CHECK( mapped );
-    auto lines = std::make_unique<code::MappedText>( std::move( mapped.file ) );
+    CHECK( mapped.has_value() );
+    auto lines = std::make_unique<code::MappedText>( std::move( *mapped ) );
     lines->wait();
     code::EditText text( std::move( lines ) );
     code::CodeView view;
@@ -86,7 +88,7 @@ int main()
     options.arguments = { "--clean", "-n" };
     options.directory = dir.string();
     options.path = file.string();
-    CHECK( !mode.start( options, text ) );
+    CHECK( mode.start( options, text ).has_value() );
     view.set_key_sink( &mode );
     // Told where the cursor is, normal mode's block.
     CHECK( until( mode, view, [&] { return mode.grid().mode() == "normal"; } ) );
@@ -120,6 +122,33 @@ int main()
     const std::string written( ( std::istreambuf_iterator<char>( in ) ),
                                std::istreambuf_iterator<char>() );
     CHECK( written == "two\nthree\n" );
+    // Visual mode over a character of two bytes: all of it selected.
+    CHECK( view.text_input( "ggI\xC3\xA9" ) );
+    CHECK( until( mode, view, [&] { return text.line( 0 ) == "\xC3\xA9two"; } ) );
+    CHECK( view.key_down( app::Key::escape ) );
+    CHECK( view.text_input( "0v" ) );
+    CHECK( until( mode, view,
+                  [&] { return view.has_selection() && view.selected_text() == "\xC3\xA9"; } ) );
+
+    // Lua asked of nvim: its answer comes once, taken; a failure is null.
+    const std::uint32_t asked = mode.evaluate( "return { 'Build/run', 1 + 1 }" );
+    const std::uint32_t broken = mode.evaluate( "error( 'no' )" );
+    CHECK( !mode.answer( asked ).has_value() ); // not come yet
+    std::optional<data::JsonValue> got;
+    std::optional<data::JsonValue> failed;
+    CHECK( until( mode, view, [&] {
+        if( !got ) {
+            got = mode.answer( asked );
+        }
+        if( !failed ) {
+            failed = mode.answer( broken );
+        }
+        return got.has_value() && failed.has_value();
+    } ) );
+    const data::JsonValue::Array *pair = got->array_if();
+    CHECK( pair != nullptr && pair->size() == 2 && ( *pair )[0].string_if() != nullptr &&
+           *( *pair )[0].string_if() == "Build/run" );
+    CHECK( failed->is_null() && !mode.answer( asked ).has_value() );
 
     mode.stop();
     std::filesystem::remove_all( dir );

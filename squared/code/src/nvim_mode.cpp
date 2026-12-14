@@ -70,6 +70,20 @@ cursor()
     return text != nullptr ? *text : std::string();
 }
 
+/// Past the character at byte `column` of `line` (one past it, past the line's end).
+[[nodiscard]] std::size_t past_char( std::string_view line, std::size_t column ) noexcept
+{
+    if( column >= line.size() ) {
+        return column + 1;
+    }
+    ++column;
+    while( column < line.size() &&
+           ( static_cast<unsigned char>( line[column] ) & 0xC0U ) == 0x80U ) {
+        ++column;
+    }
+    return column;
+}
+
 [[nodiscard]] gui::TextPosition position( std::int64_t line, std::int64_t column ) noexcept
 {
     return { static_cast<std::size_t>( std::max<std::int64_t>( 0, line ) ),
@@ -96,7 +110,7 @@ NvimMode::~NvimMode()
     nvim_.stop();
 }
 
-std::optional<std::string> NvimMode::start( const Options &options, EditText &text )
+term::PtyResult NvimMode::start( const Options &options, EditText &text )
 {
     nvim::NvimClient::Options o;
     o.program = options.program;
@@ -104,8 +118,8 @@ std::optional<std::string> NvimMode::start( const Options &options, EditText &te
     o.arguments.push_back( options.path );
     o.environment = options.environment;
     o.directory = options.directory;
-    if( auto why = nvim_.start( o ) ) {
-        return why;
+    if( term::PtyResult started = nvim_.start( o ); !started.has_value() ) {
+        return started;
     }
     text_ = &text;
     path_ = absolute( options.directory, options.path );
@@ -116,7 +130,7 @@ std::optional<std::string> NvimMode::start( const Options &options, EditText &te
     // Our channel's id first: the Lua tells it.
     channel_asked_ = nvim_.request( "nvim_get_api_info", {} );
     attached_ = false;
-    return std::nullopt;
+    return {};
 }
 
 void NvimMode::follow( std::string path, EditText &text ) noexcept
@@ -130,8 +144,31 @@ void NvimMode::command( std::string_view command )
     nvim_.notify( "nvim_command", { JsonValue( command ) } );
 }
 
+std::uint32_t NvimMode::evaluate( std::string_view code )
+{
+    const std::uint32_t id =
+        nvim_.request( "nvim_exec_lua", { JsonValue( code ), JsonValue( JsonValue::Array{} ) } );
+    evaluating_.push_back( id );
+    return id;
+}
+
+std::optional<JsonValue> NvimMode::answer( std::uint32_t id )
+{
+    const auto found =
+        std::ranges::find_if( answers_, [id]( const auto &a ) { return a.first == id; } );
+    if( found == answers_.end() ) {
+        return std::nullopt;
+    }
+    JsonValue value = std::move( found->second );
+    answers_.erase( found );
+    return value;
+}
+
 void NvimMode::poll( CodeView &view )
 {
+    const auto line_of = [&]( gui::TextPosition at ) {
+        return text_ != nullptr ? text_->line( at.line ) : std::string_view();
+    };
     for( const data::RpcMessage &m : nvim_.poll() ) {
         if( m.kind == data::RpcMessage::Kind::response && !attached_ && m.id == channel_asked_ ) {
             const JsonValue::Array *info = m.result.array_if();
@@ -140,6 +177,15 @@ void NvimMode::poll( CodeView &view )
                     "nvim_exec_lua",
                     { JsonValue( lua ), JsonValue( JsonValue::Array{ ( *info )[0] } ) } ) );
                 attached_ = true;
+            }
+            continue;
+        }
+        if( m.kind == data::RpcMessage::Kind::response ) {
+            // Kept only when `evaluate` asked: other answers are not wanted.
+            if( const auto asked = std::ranges::find( evaluating_, m.id );
+                asked != evaluating_.end() ) {
+                evaluating_.erase( asked );
+                answers_.emplace_back( m.id, m.error.is_null() ? m.result : JsonValue( nullptr ) );
             }
             continue;
         }
@@ -184,9 +230,10 @@ void NvimMode::poll( CodeView &view )
                     other.column = down ? 0 : std::numeric_limits<std::size_t>::max();
                     at.column = down ? std::numeric_limits<std::size_t>::max() : 0;
                 } else if( other <= at ) {
-                    ++at.column; // the character under the cursor is selected too
+                    // The character under the cursor is selected too: all its bytes.
+                    at.column = past_char( line_of( at ), at.column );
                 } else {
-                    ++other.column;
+                    other.column = past_char( line_of( other ), other.column );
                 }
                 anchor = other;
             }

@@ -1,7 +1,8 @@
 // PipedProcess: a program on pipes. cat gives back what is written to its
 // stdin, ending when stdin does; sh writes to stderr and exits with a code;
 // a program not on PATH exits 127 and says so on stderr; end() stops one
-// that ignores its stdin.
+// that ignores its stdin; run_to_end reads a short one whole, and ends one
+// that runs too long or writes too much.
 
 #include <stdio.h>
 
@@ -52,7 +53,7 @@ void cat_echoes()
     PipedProcess p;
     PtyConfig config;
     config.program = "cat";
-    CHECK( !p.spawn( config ) && p.pid() > 0 );
+    CHECK( p.spawn( config ).has_value() && p.pid() > 0 );
     CHECK( p.write( std::string_view( "hello\n" ) ) == 6 );
     const std::string got =
         read_while( p, false, []( const std::string &s ) { return s.size() >= 6; } );
@@ -68,7 +69,7 @@ void stderr_and_exit_code()
     config.program = "sh";
     const std::array<std::string_view, 2> args{ "-c", "echo oops >&2; exit 3" };
     config.arguments = args;
-    CHECK( !p.spawn( config ) );
+    CHECK( p.spawn( config ).has_value() );
     const std::string err =
         read_while( p, true, []( const std::string &s ) { return s == "oops\n"; } );
     CHECK( err == "oops\n" );
@@ -81,7 +82,7 @@ void missing_program()
     PipedProcess p;
     PtyConfig config;
     config.program = "no-such-program-here";
-    CHECK( !p.spawn( config ) );
+    CHECK( p.spawn( config ).has_value() );
     const std::string err =
         read_while( p, true, []( const std::string &s ) { return s.ends_with( "\n" ); } );
     CHECK( err.find( "no-such-program-here" ) != std::string::npos );
@@ -96,11 +97,39 @@ void end_stops_one_that_will_not()
     config.program = "sleep";
     const std::array<std::string_view, 1> args{ "30" };
     config.arguments = args;
-    CHECK( !p.spawn( config ) );
+    CHECK( p.spawn( config ).has_value() );
     const auto started = std::chrono::steady_clock::now();
     p.end();
     CHECK( std::chrono::steady_clock::now() - started < std::chrono::seconds( 2 ) );
     CHECK( p.poll_exit() && p.poll_exit()->signal != 0 && p.closed() );
+}
+
+void runs_to_end()
+{
+    PtyConfig config;
+    config.program = "sh";
+    const std::array<std::string_view, 2> args{ "-c", "echo out; echo err >&2; cat; exit 4" };
+    config.arguments = args;
+    const auto ran = sq::term::run_to_end( config ); // cat: its stdin is closed, so it ends
+    CHECK( ran.has_value() && ran->output == "out\n" && ran->errors == "err\n" );
+    CHECK( ran->exit.code == 4 && !ran->cut_short );
+
+    const std::array<std::string_view, 1> long_sleep{ "30" };
+    config.program = "sleep";
+    config.arguments = long_sleep;
+    const auto started = std::chrono::steady_clock::now();
+    const auto slept = sq::term::run_to_end( config, { .timeout_ms = 100 } );
+    CHECK( slept.has_value() && slept->cut_short && slept->exit.signal != 0 );
+    CHECK( std::chrono::steady_clock::now() - started < std::chrono::seconds( 2 ) );
+
+    const std::array<std::string_view, 2> loud{ "-c", "yes | head -c 100000" };
+    config.program = "sh";
+    config.arguments = loud;
+    const auto cut = sq::term::run_to_end( config, { .most_bytes = 1000 } );
+    CHECK( cut.has_value() && cut->cut_short && cut->output.size() < 100000 );
+
+    config.program = "";
+    CHECK( !sq::term::run_to_end( config ).has_value() );
 }
 
 } // namespace
@@ -111,6 +140,7 @@ int main()
     stderr_and_exit_code();
     missing_program();
     end_stops_one_that_will_not();
+    runs_to_end();
     std::printf( "piped_process_test: ok (sizeof(PipedProcess) %zu)\n", sizeof( PipedProcess ) );
     return 0;
 }

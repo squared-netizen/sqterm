@@ -113,11 +113,11 @@ bool Texture::load( const files::FileHandle &source, TextureRecoveryOptions reco
     }
 
     files::FileReadResult bytes = source.read_bytes();
-    if( !bytes ) {
+    if( !bytes.has_value() ) {
         return false;
     }
 
-    detail::DecodedImage image = detail::decode_image( bytes.bytes );
+    detail::DecodedImage image = detail::decode_image( *bytes );
     if( !image ) {
         return false;
     }
@@ -125,8 +125,8 @@ bool Texture::load( const files::FileHandle &source, TextureRecoveryOptions reco
     // Release the encoded bytes before uploading: on a large atlas the encoded
     // file, the decoded pixels and the GPU copy would otherwise be resident at
     // the same moment, and the decoded copy alone can be several megabytes.
-    bytes.bytes.clear();
-    bytes.bytes.shrink_to_fit();
+    bytes->clear();
+    bytes->shrink_to_fit();
 
     if( !upload_rgba( image.width, image.height, image.pixels.data() ) ) {
         return false;
@@ -331,17 +331,17 @@ bool Texture::restore_asset() noexcept
     }
 
     files::FileReadResult bytes = source_.read_bytes();
-    if( !bytes ) {
+    if( !bytes.has_value() ) {
         return false;
     }
 
-    detail::DecodedImage image = detail::decode_image( bytes.bytes );
+    detail::DecodedImage image = detail::decode_image( *bytes );
     if( !image ) {
         return false;
     }
 
-    bytes.bytes.clear();
-    bytes.bytes.shrink_to_fit();
+    bytes->clear();
+    bytes->shrink_to_fit();
 
     return upload_rgba( image.width, image.height, image.pixels.data() );
 }

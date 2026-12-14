@@ -22,6 +22,12 @@ namespace sq::term
 namespace
 {
 
+/** @brief The failed `spawn`: `code`, and `errno` of the call that failed. */
+std::unexpected<PtyError> fail( PtyErrorCode code, int system ) noexcept
+{
+    return std::unexpected( PtyError{ .code = code, .system = system } );
+}
+
 // The program's arguments and environment as C strings, and what the child
 // says when it cannot run the program: all made before fork, since only
 // async-signal-safe calls may follow it in a process with threads.
@@ -236,31 +242,31 @@ Pty::~Pty()
     hang_up();
 }
 
-PtyError Pty::spawn( const PtyConfig &config )
+PtyResult Pty::spawn( const PtyConfig &config )
 {
     if( pid_ > 0 && !exited_ ) {
-        return { PtyErrorCode::already_running, 0 };
+        return fail( PtyErrorCode::already_running, 0 );
     }
     if( config.program.empty() ) {
-        return { PtyErrorCode::no_program, 0 };
+        return fail( PtyErrorCode::no_program, 0 );
     }
     hang_up();
     const int master = ::posix_openpt( O_RDWR | O_NOCTTY | O_CLOEXEC );
     if( master < 0 ) {
-        return { PtyErrorCode::open_master, errno };
+        return fail( PtyErrorCode::open_master, errno );
     }
     std::array<char, 128> name{};
     if( ::grantpt( master ) != 0 || ::unlockpt( master ) != 0 ||
         ::ptsname_r( master, name.data(), name.size() ) != 0 ) {
         const int error = errno;
         ::close( master );
-        return { PtyErrorCode::open_master, error };
+        return fail( PtyErrorCode::open_master, error );
     }
     const int slave = ::open( name.data(), O_RDWR | O_NOCTTY | O_CLOEXEC );
     if( slave < 0 ) {
         const int error = errno;
         ::close( master );
-        return { PtyErrorCode::open_slave, error };
+        return fail( PtyErrorCode::open_slave, error );
     }
     // UTF-8 input (so the line editor erases a whole character), and no
     // XON/XOFF: Ctrl-S and Ctrl-Q reach the program.
@@ -286,7 +292,7 @@ PtyError Pty::spawn( const PtyConfig &config )
         const int error = errno;
         ::close( slave );
         ::close( master );
-        return { PtyErrorCode::fork, error };
+        return fail( PtyErrorCode::fork, error );
     }
     if( child == 0 ) {
         run_child( slave, max_fd, exec );
@@ -547,13 +553,13 @@ PipedProcess::~PipedProcess()
     end();
 }
 
-PtyError PipedProcess::spawn( const PtyConfig &config )
+PtyResult PipedProcess::spawn( const PtyConfig &config )
 {
     if( pid_ > 0 && !exited_ ) {
-        return { PtyErrorCode::already_running, 0 };
+        return fail( PtyErrorCode::already_running, 0 );
     }
     if( config.program.empty() ) {
-        return { PtyErrorCode::no_program, 0 };
+        return fail( PtyErrorCode::no_program, 0 );
     }
     end();
     std::array<int, 2> in{ -1, -1 };
@@ -564,7 +570,7 @@ PtyError PipedProcess::spawn( const PtyConfig &config )
         for( int *fd : { &in[0], &in[1], &out[0], &out[1], &err[0], &err[1] } ) {
             close_fd( *fd );
         }
-        return { PtyErrorCode::open_master, error };
+        return fail( PtyErrorCode::open_master, error );
     }
     const Exec exec = prepare( config );
     int max_fd = 1024;
@@ -578,7 +584,7 @@ PtyError PipedProcess::spawn( const PtyConfig &config )
         for( int *fd : { &in[0], &in[1], &out[0], &out[1], &err[0], &err[1] } ) {
             close_fd( *fd );
         }
-        return { PtyErrorCode::fork, error };
+        return fail( PtyErrorCode::fork, error );
     }
     if( child == 0 ) {
         run_piped_child( in[0], out[1], err[1], max_fd, exec );
@@ -601,7 +607,16 @@ PtyError PipedProcess::spawn( const PtyConfig &config )
 
 std::size_t PipedProcess::read( std::span<std::byte> into ) noexcept
 {
-    return read_fd( out_, into, closed_ );
+    const std::size_t got = read_fd( out_, into, closed_ );
+    if( closed_ ) {
+        close_fd( out_ ); // as stderr's: an ended pipe is not waited on again
+    }
+    return got;
+}
+
+void PipedProcess::close_input() noexcept
+{
+    close_fd( in_ );
 }
 
 std::size_t PipedProcess::read_errors( std::span<std::byte> into ) noexcept
@@ -707,6 +722,60 @@ void PipedProcess::end() noexcept
     close_fd( out_ );
     close_fd( err_ );
     closed_ = true;
+}
+
+errors::Result<RunOutput, PtyErrorCode> run_to_end( const PtyConfig &config, RunLimits limits )
+{
+    PipedProcess process;
+    if( PtyResult started = process.spawn( config ); !started.has_value() ) {
+        return std::unexpected( started.error() );
+    }
+    process.close_input();
+    RunOutput ran;
+    const auto deadline =
+        std::chrono::steady_clock::now() + std::chrono::milliseconds( limits.timeout_ms );
+    const auto left = [&deadline] {
+        return std::chrono::duration_cast<std::chrono::milliseconds>(
+                   deadline - std::chrono::steady_clock::now() )
+            .count();
+    };
+    std::array<std::byte, 16384> buffer{};
+    const auto drain = [&]( bool errors ) {
+        std::string &into = errors ? ran.errors : ran.output;
+        while( ran.output.size() + ran.errors.size() <= limits.most_bytes ) {
+            const std::size_t got = errors ? process.read_errors( buffer ) : process.read( buffer );
+            if( got == 0 ) {
+                return;
+            }
+            into.append( reinterpret_cast<const char *>( buffer.data() ), got );
+        }
+    };
+    while( !process.closed() || !process.errors_closed() ) {
+        if( left() <= 0 || ran.output.size() + ran.errors.size() > limits.most_bytes ) {
+            ran.cut_short = true;
+            break;
+        }
+        static_cast<void>(
+            process.wait_readable( static_cast<int>( std::min<long long>( left(), 100 ) ) ) );
+        drain( false );
+        drain( true );
+    }
+    // Its pipes ended: it is ending. Waited for, as long as the time allows.
+    while( !ran.cut_short && !process.poll_exit() ) {
+        if( left() <= 0 ) {
+            ran.cut_short = true;
+            break;
+        }
+        timespec pause{ 0, 2'000'000 };
+        ::nanosleep( &pause, nullptr );
+    }
+    if( ran.cut_short ) {
+        process.end();
+    }
+    if( const std::optional<ProcessExit> exit = process.poll_exit() ) {
+        ran.exit = *exit;
+    }
+    return ran;
 }
 
 } // namespace sq::term

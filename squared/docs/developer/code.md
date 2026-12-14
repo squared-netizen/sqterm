@@ -116,7 +116,7 @@ and the edits are laid over it:
 
 ## Syntax colours
 
-`lex_line(language, line, in_comment, spans)` gives one line's colours
+`lex_line(language, line, state, spans)` gives one line's colours
 before a language server has said, and for files it doesn't know.
 
 - **What it finds:** keywords, types, strings (to the same quote, past
@@ -125,11 +125,20 @@ before a language server has said, and for files it doesn't know.
 - **Languages:** C-like (C++, C, Java, Kotlin, JavaScript, TypeScript, Rust,
   Go: near enough for colours), Lua, JSON, Python and shell.
   `language_for(path)` picks one by the extension; anything else is plain.
-- **One line at a time.** `in_comment` carries a block comment (`/* */`,
-  Lua's `--[[ ]]`) from one line to the next. A view lexes only what it
-  shows, starting 200 lines above the first line in view to learn whether
-  that line begins inside a comment. A comment opened further up than that
-  is missed; clangd's colours (step 6) have no such edge.
+- **One line at a time.** `state` (a `LexState`, 8 bytes) carries what a
+  line leaves open to the next: a block comment (`/* */`, Lua's `--[[ ]]`
+  at any level), a C++ raw string (`R"end( )end"`, its delimiter kept as a
+  length and a hash), a Lua long string (`[==[ ]==]`), Python's
+  triple-quoted strings and a shell's quoted ones. A view lexes only what
+  it shows. To learn what the first line in view begins inside, it keeps
+  the state at every 128th line from the top (8 bytes each), lexed once
+  and kept across scrolling. An edit keeps the marks above it:
+  `TextModel::unchanged_lines(since)` says how many lines at the start
+  are as they were (`EditText` knows it for its last 16 edits), so typing in
+  view re-lexes at most 127 lines above it. A file of more than 100,000
+  lines is lexed only from 200 lines above the view instead, so a jump to
+  its end doesn't lex it all; a comment opened further up than that is
+  missed there. clangd's colours (step 6) have no such edge.
 - **Colours** are the skin's code style: keyword, type, string, number,
   comment, preprocessor, function. They come from the look's tokens, which
   a look.json sets under `"code"`. Each look's are readable (WCAG AA) on
@@ -159,12 +168,21 @@ A language server (clangd) driven over its stdin and stdout: JSON-RPC in
   `close` tell the rest.
 - **Answers:**
   - **Diagnostics** (`publishDiagnostics`) are kept by file, and
-    `diagnostics_version` moves.
+    `diagnostics_version` moves. `diagnosed` lists the files that have
+    some, for a list of every file's problems.
   - **Completions** (a list, or `{ items }`) keep each item's label (without
     clangd's leading space or bullet), what it inserts (a `textEdit`'s
     `newText` before `insertText`) and its detail, under `completed_id`.
   - **A definition** (a location, a list, or links) is kept under
     `defined_id`.
+  - **An outline** (`outline( path )`, `documentSymbol`) is kept under
+    `outlined_id` as one list of `LspSymbol`s: each symbol, then what is
+    inside it, with its `depth`, at its name (`selectionRange`). An older
+    server's flat answer reads too (depth 0, the enclosing name as `detail`).
+  - **A symbol search** (`find_symbols( query )`, `workspace/symbol`) is
+    kept under `found_id`: each symbol's file and place (line 0 when the
+    server names only the file) and the name it is inside. `symbol_kind_name`
+    says a symbol's kind in a word.
   - **What the server asks** (a progress token, a configuration) is answered
     with null, so it doesn't wait.
 - **In the view.** `set_diagnostics` marks each problem's line at the
@@ -221,9 +239,12 @@ paint.
 - **Drawing.** Only the lines in view are looked at. Each line is walked
   only as far as the view's right edge. A line that goes on past it counts
   as wide as its bytes for scrolling, rather than being walked to its end.
-  Tabs go to the next multiple of `tab_width` (4). A bad UTF-8 byte is
-  drawn as U+FFFD. A glyph wider than its cell is drawn smaller, about the
-  same middle, as the terminal does.
+  Tabs go to the next multiple of `tab_width` (4). A wide character (CJK,
+  most emoji) takes two cells and a combining mark none, by the terminal's
+  own table (`sq::term::detail::char_width`), so the caret, a tap and the
+  wrap agree with what sqterm shows. A combining mark is not drawn, as in
+  the terminal. A bad UTF-8 byte is drawn as U+FFFD. A glyph wider than its
+  cells is drawn smaller, about the same middle, as the terminal does.
 - **The gutter** is as wide as the line count's digits (three at least) plus
   a cell either side. It stays put when the view scrolls across. The current
   line's number is drawn in `current_number`, the rest in `line_number`.
@@ -262,6 +283,41 @@ interface isn't zoomed under it.
   fingers, and `set_on_zoom` tells the app the size, for it to keep (sqIDE
   keeps one for each workspace).
 
+## Build problems
+
+`build_problem(line)` reads one line of a build's output as a `BuildProblem`
+(path, line, column, severity, message), and `build_problems(output)` reads
+every line of it. sqIDE's Problems list and sqterm can share it.
+
+- **What it reads:** clang's `path:line:col: error: text`, with
+  `fatal error`, `warning` and `note` (severity 1, 1, 2 and 3, as LSP counts
+  them). The column, or both numbers, may be missing.
+- **Colours** (`ESC[...m`) are dropped first, so coloured output reads the
+  same.
+- **Paths with a colon** read right: the numbers are taken from the end.
+- **A tool's own problem**, like `ld.lld: error: undefined symbol`, has an
+  empty path, so the app shows it without a place to open.
+- **Anything else** (a compile command, a progress line, a blank) is
+  `nullopt`, and `\r` line ends are stripped.
+
+## Git
+
+`sq.code` reads what git says for programs, so an app shows a repository
+without a git library. The app runs git with `sq::term::run_to_end` (on a
+model's thread) and gives the output here.
+
+- **Status:** `git_status_arguments` (`status --porcelain=v2 --branch -z`)
+  and `read_git_status`: the branch (empty when detached), its upstream,
+  how far ahead and behind, the HEAD commit, and each path's `GitChange`
+  (git's index and work-tree letters, renamed with its old path, unmerged,
+  untracked). A record it does not know is skipped.
+- **Log:** `git_log_format` (hash, short hash, author, time, subject, unit-
+  and record-separated) and `read_git_log`.
+- **Diffs** are coloured by the lexer (`Language::diff`, `.diff` and
+  `.patch`): headers as types, hunk places as keywords, added lines as
+  strings, removed ones as preprocessor lines, so every look already has
+  their colours.
+
 ## Tests
 
 `code/test/nvim_mode_test.cpp`, against a real `nvim --embed --clean`
@@ -275,15 +331,22 @@ interface isn't zoomed under it.
 
 `code/test/code_test.cpp`:
 
+- **Git:** a status with every kind of change, a fresh repository's, a
+  log; a diff's lines coloured.
+- **Build output:** clang's lines, coloured, fatal and note; a path with
+  colons; ld.lld; lines that are not problems.
 - **EditText:** each edit told (an insert, its undo), lines put in and taken
   out across the file's lines, undo
   back to unmodified, redo, typing that keeps one segment, a save that keeps
   CRLF.
 - **lex_line:** a C++ line of every kind, a preprocessor line, a block
-  comment across three lines, Lua's comments, JSON, plain text, and
-  `language_for`.
+  comment across three lines, Lua's comments, JSON, plain text,
+  `language_for`, and what runs on across lines: raw strings with and
+  without a delimiter, Lua's long strings and comments at two levels,
+  Python's triple quotes, a shell's quotes with an escaped one.
 - **LspClient:** frames whole and partial, URIs both ways, diagnostics,
-  completions and a definition handled, and a server on pipes (`sh`
+  completions, a definition, an outline (nested and flat) and a symbol
+  search handled, and a server on pipes (`sh`
   printing an `initialize` answer and diagnostics) read and made ready.
 - **MappedText:** an empty file, CRLF, a last line with and without '\n',
   10,000 lines read from their marks forwards and back, the longest line.
@@ -291,6 +354,8 @@ interface isn't zoomed under it.
   - the size asked for;
   - the gutter's width;
   - exactly the glyphs of the 42 lines in view drawn;
+  - wide characters: two cells for one in CJK, none for a combining mark,
+    for the caret's point, a tap and the glyphs drawn;
   - a drag's scroll;
   - a fling that slows and stops;
   - a tap's current line;
@@ -307,4 +372,7 @@ interface isn't zoomed under it.
     Select all;
   - colours: a C++ line drawn in the function and text colours, and not the
     string colour;
+  - a comment opened 870 lines above the view: the lines in view drawn in
+    it, as near the top, after an edit in view too, and back to code once
+    it's closed above the view; `unchanged_lines` after an edit;
   - a diagnostic's gutter mark tapped.
