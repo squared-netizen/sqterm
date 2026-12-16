@@ -1,13 +1,13 @@
 *sqide.txt*	sqIDE's own commands
 
 sqIDE's Code screen adds these Ex commands to Neovim's, under the same
-groups as its Commands sheet. Hold any command, in the sheet or pinned
-in the right drawer, to read its entry here (Neovim's own commands show
+sections as its Commands pane (the right drawer). Hold any command
+there, pinned or not, to read its entry here (Neovim's own commands show
 their entry from Neovim's help). With Vim keys off, the same names run
 after ':' in Code.
 
 This file is the one place they are described: edit it here and the
-sheet, the drawer and |:help| all read the change.
+Commands pane and |:help| both read the change.
 
 Groups:
 	1. File        |sqide-file|
@@ -22,6 +22,11 @@ Groups:
 
 ==============================================================================
 1. File                                                           *sqide-file*
+
+                                                                    *:SqFiles*
+:SqFiles		Show the workspace's files in the code's place; run
+			again, back to the code. Pin it to keep it at the
+			top of the Commands pane.
 
                                                                      *:SqSave*
 :SqSave			Save the shown file.
@@ -185,9 +190,8 @@ With lldb-dap.
 			deeper lines folds after the line above it, which
 			ends with "⋯" and how many lines it hides; a tap
 			there opens it. The caret's line is never hidden.
-			With no {n}, every line. Each file keeps its own
-			depth, and the Depth button at the end of the tabs
-			sets it too.
+			With no {n}, a menu of depths. Each file keeps its
+			own depth. Pin it to keep it at the top of the Commands pane.
 			Example: :SqDepth 1
 
                                                                      *:SqFind*
