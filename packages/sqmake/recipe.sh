@@ -41,7 +41,8 @@ recipe_after() {
   local to=share/licenses/sqmake
   mkdir -p "$to"
   cp "$src/LICENSE" "$to/LICENSE"
-  cp "$src/third_party/lua/LICENSE" "$to/lua.LICENSE"
+  cp "$src/third_party/squared-lua/lua/LICENSE" "$to/lua.LICENSE"
+  cp "$src/third_party/squared-lua/LICENSE" "$to/squared-lua.LICENSE"
   cp "$src/third_party/squared-data/LICENSE" "$to/squared-data.LICENSE"
   cp "$src/third_party/yyjson-0.12.0/LICENSE" "$to/yyjson.LICENSE"
 }
