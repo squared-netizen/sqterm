@@ -120,7 +120,10 @@ HLSL
   spirv_magic() { [ "$(od -An -tx4 -N4 "$1" 2>/dev/null | tr -d ' ')" = 07230203 ]; }
   for stage in cs_6_6 vs_6_6 ps_6_6; do
     out=proof_${stage%%_*}.spv
-    if "$clang" --driver-mode=dxc -T "$stage" -E main -spirv "proof_${stage%%_*}.hlsl" -Fo "$out" \
+    # -I: hlsl.h and hlsl/ from these sources (clang/lib/Headers);
+    # apt.llvm.org's clang leaves them out of its resource directory.
+    if "$clang" --driver-mode=dxc -T "$stage" -E main -spirv -I "$PWD/clang/lib/Headers" \
+         "proof_${stage%%_*}.hlsl" -Fo "$out" \
          > "proof_${stage%%_*}.log" 2>&1 && spirv_magic "$out"; then
       echo "spirv: $stage compiles ($(wc -c < "$out") bytes)"
     else
