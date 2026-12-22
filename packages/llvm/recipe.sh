@@ -65,7 +65,9 @@ recipe_build() {
     cmake -S llvm -B ../native "${common[@]}" -DCMAKE_BUILD_TYPE=Release \
       -DLLVM_ENABLE_PROJECTS=clang \
       -DCMAKE_C_COMPILER="${CC_FOR_BUILD:-cc}" -DCMAKE_CXX_COMPILER="${CXX_FOR_BUILD:-c++}"
-  ninja -C ../native -j"$JOBS" llvm-tblgen clang-tblgen
+  # clang-resource-headers too: hlsl.h and the files tablegen makes for it,
+  # which the shader proof includes (apt.llvm.org's clang has none).
+  ninja -C ../native -j"$JOBS" llvm-tblgen clang-tblgen clang-resource-headers
   spirv_proof "${SQ_CLANG_FOR_SHADERS:-/usr/lib/llvm-23/bin/clang}"
   # 2. clang and lld for Android, in one binary.
   env -u CFLAGS -u CXXFLAGS -u LDFLAGS -u CPPFLAGS \
@@ -96,6 +98,9 @@ spirv_proof() {
   local clang=$1 stage out
   [ -x "$clang" ] || { echo "spirv: no clang 23 for this machine at $clang (SQ_CLANG_FOR_SHADERS)" >&2; return 1; }
   "$clang" --version | head -n 1
+  local headers
+  headers=$(echo "$PWD"/../native/lib/clang/*/include)
+  [ -f "$headers/hlsl.h" ] || { echo "spirv: no hlsl.h in $headers" >&2; return 1; }
   cat > proof_cs.hlsl <<'HLSL'
 RWStructuredBuffer<uint> values : register(u0);
 [numthreads(64, 1, 1)]
@@ -120,9 +125,9 @@ HLSL
   spirv_magic() { [ "$(od -An -tx4 -N4 "$1" 2>/dev/null | tr -d ' ')" = 07230203 ]; }
   for stage in cs_6_6 vs_6_6 ps_6_6; do
     out=proof_${stage%%_*}.spv
-    # -I: hlsl.h and hlsl/ from these sources (clang/lib/Headers);
-    # apt.llvm.org's clang leaves them out of its resource directory.
-    if "$clang" --driver-mode=dxc -T "$stage" -E main -spirv -I "$PWD/clang/lib/Headers" \
+    # -I: hlsl.h, hlsl/ and the generated .inc files, as the native
+    # build's resource headers have them (apt.llvm.org's clang has none).
+    if "$clang" --driver-mode=dxc -T "$stage" -E main -spirv -I "$headers" \
          "proof_${stage%%_*}.hlsl" -Fo "$out" \
          > "proof_${stage%%_*}.log" 2>&1 && spirv_magic "$out"; then
       echo "spirv: $stage compiles ($(wc -c < "$out") bytes)"
