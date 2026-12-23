@@ -46,8 +46,9 @@ keep="bin lib/clang share/licenses/llvm"
 # two files tablegen makes for them), without which `clang --driver-mode=dxc`
 # stops at "'hlsl.h' file not found" (Jesse's phone, 2026-12-23): LLVM keeps
 # them out of clang-resource-headers, in a component of their own. Not the
-# rest of clang's tools, each a full static binary of its own (clang-repl alone was 91 MB): the first build
-# installed everything and came to 130 MB packed.
+# rest of clang's tools, each a full static binary of its own (clang-repl
+# alone was 91 MB): the first build installed everything and came to 130 MB
+# packed.
 components="llvm-driver;clang;clang-resource-headers;hlsl-resource-headers;lld"
 components="$components;clang-format;clang-scan-deps"
 components="$components;llvm-ar;llvm-nm;llvm-objcopy;llvm-objdump;llvm-readobj"
