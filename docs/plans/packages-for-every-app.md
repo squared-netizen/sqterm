@@ -2,7 +2,8 @@
 
 A plan, Dec 24 2026. Status: step 1 built (pkg 4, PR 210); step 3's build
 folder decided (Jesse, Dec 24 3:15 PM: "Long stand-in folder"); steps 2 to
-6 worked out below ("Steps 2 to 6, in detail"), to build next.
+6 worked out below ("Steps 2 to 6, in detail"). Built: the reading half of
+step 2 and step 5 (pkg 5, PR 214); the rest of steps 2 to 4 (the rebuild).
 
 ## The goal
 
@@ -195,12 +196,12 @@ package that:
 - holds sqterm's old folder (`/data/data/dev.squared.sqterm/files/usr`), so
   nothing keeps a folder that is no longer rewritten.
 
-The unpackers (the app's and pkg's) read the manifest first (it is the
-first entry of every archive and cartridge), rewrite only the listed files,
-then check that none of them still holds `built_prefix`, and fail naming the
-file if one does. A file that holds it and is not listed fails the same way.
-For a manifest without the fields they do as pkg 4 does: look at every file
-for sqterm's folder.
+The unpackers (the app's and pkg's) read `built_prefix` from the manifest
+and rewrite it in every file they unpack, as pkg 4 does for sqterm's folder
+(a manifest without it: sqterm's). The list is for the app's check at each
+start (step 5); whether it is right is checked before anything ships, on CI
+(below), not on the phone. As built (PR 214): the tarball reader rewrites
+once the archive is in, so the manifest is read whatever its place.
 
 **CI checks before anything ships.** A new job relocates every package with
 the same unpacker, built for the build machine, into a short folder (20
@@ -234,14 +235,21 @@ Done in the same rebuild, so the release is rebuilt once:
   templates are found from where `bin/git` is (`/proc/self/exe`). Only the
   shell it runs (`bin/bash`) stays a rewrite in its programs, and its
   scripts' `#!` lines (text, rewritten whole).
-- **lldb**: RUNPATH `$ORIGIN/../lib` instead of the folder.
-- **clang's `.cfg`** (sysroot): `--sysroot=<CFGDIR>/../share/sysroot`
-  (clang 16 and later read `<CFGDIR>` as the `.cfg` file's own folder).
 - **sqterm-api**: `$PREFIX`, else two folders up from its own program; no
   folder built in, which also mends the danger above.
+- **zsh's zshrc**: its fallback for an unset `$PREFIX` was sqterm's folder
+  written out; it is now `@SQ_PREFIX@`, filled in by the recipe.
 
 Kept as rewrites, checked by the CI runs: ncurses, zsh, bash, make, neovim,
-and Lua. Lua's paths can only be found from the program on Windows; a patch
+lldb, clang's `.cfg` and Lua. As built, two of the plan's changes were
+dropped:
+
+- **clang's `.cfg`**: `<CFGDIR>` was tried on Nov 17, and clang 23.1.5 on
+  the phone passed it on unexpanded (`stdio.h` not found; the sysroot
+  recipe says so). It stays the folder, as text, rewritten whole.
+- **lldb's RUNPATH**: `$ORIGIN` has to pass through CMake, ninja and a
+  shell, which only a full lldb build (hours) would show. A RUNPATH is a C
+  string the loader reads as one, so the rewrite is safe; it stays. Lua's paths can only be found from the program on Windows; a patch
 for Linux would also take the folder from any program that embeds
 liblua5.4.a, which is wrong for them. Its paths are C strings used as such,
 so a rewrite is safe.
