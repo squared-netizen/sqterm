@@ -39,7 +39,7 @@ terminal fails, and `-f` gets past it.
   squared wraps file calls (the app runs zsh and coreutils as ordinary
   processes); the files are ordinary dotfiles.
 
-The same call, with the same flag, is in two more places in coreutils 9.8:
+The same flag is passed in three more places in coreutils 9.8:
 
 - `src/copy.c`, `writable_destination`: mv's (and cp's) question before it
   overwrites a file it cannot write. In a terminal, `mv` onto such a file
@@ -48,6 +48,9 @@ The same call, with the same flag, is in two more places in coreutils 9.8:
   wherever `faccessat` exists. coreutils' `test` and `[` use it for `-r`,
   `-w` and `-x`, so `/usr/bin/[ -w file ]` was always false (zsh's own
   `[`, a builtin, was not affected).
+- gnulib's `lib/canonicalize.c`, `file_accessible`: whether a name
+  exists, for `realpath`, `readlink -f` and `readlink -e`. Found by the
+  build check below on CI's first build, 2026-12-24.
 
 ## How others handle it
 
@@ -60,7 +63,7 @@ The same call, with the same flag, is in two more places in coreutils 9.8:
 
 ## Choices
 
-1. **Drop the flag where it is passed (chosen).** Three one-line patches in
+1. **Drop the flag where it is passed (chosen).** Four one-line patches in
    the recipe (`sqedit sub --expect 1`), the call still the system's.
    Correct on Android: an app's effective ids are its real ones, so
    `AT_EACCESS` asks nothing extra. Then the recipe searches `src/` and
@@ -77,11 +80,11 @@ The same call, with the same flag, is in two more places in coreutils 9.8:
    avoid.
 
 Option 1 keeps the fast path (RAM and speed come first), changes only the
-three calls, and the build check keeps it honest.
+four calls, and the build check keeps it honest.
 
 ## Plan
 
-1. Recipe: the three patches and the check (`packages/coreutils/recipe.sh`).
+1. Recipe: the four patches and the check (`packages/coreutils/recipe.sh`).
 2. CI builds coreutils (its key changes with the recipe) and adds the new
    archive to the `packages` release on merge.
 3. On the phone: `pkg upgrade coreutils`, then the check below.

@@ -22,8 +22,8 @@ keep="bin share/licenses/coreutils"
 # plain rm there failed with "Invalid argument" (on the phone, 2026-12-24;
 # rm -f worked). An app on Android never runs with an effective id other
 # than its real one, so the flag changes nothing there and goes: in rm, in
-# mv and cp's overwrite question, and in gnulib's euidaccess (test's -r, -w,
-# -x). Then any call left that passes it fails the build, so a newer
+# mv and cp's overwrite question, in gnulib's euidaccess (test's -r, -w,
+# -x) and in its canonicalize (realpath, readlink -f and -e). Then any call left that passes it fails the build, so a newer
 # coreutils with a new one is caught here, not on the phone. The research:
 # docs/plans/rm-invalid-argument.md.
 recipe_patch() {
@@ -31,6 +31,7 @@ recipe_patch() {
   "$SQEDIT" sub -F --in-place --expect 1 'W_OK, AT_EACCESS)' 'W_OK, 0)' src/remove.c
   "$SQEDIT" sub -F --in-place --expect 1 'W_OK, AT_EACCESS)' 'W_OK, 0)' src/copy.c
   "$SQEDIT" sub -F --in-place --expect 1 'mode, AT_EACCESS)' 'mode, 0)' lib/euidaccess.c
+  "$SQEDIT" sub -F --in-place --expect 1 'F_OK, AT_EACCESS)' 'F_OK, 0)' lib/canonicalize.c
   local found=0
   "$SQEDIT" match -n -F ', AT_EACCESS)' src/*.c lib/*.c || found=$?
   case $found in
