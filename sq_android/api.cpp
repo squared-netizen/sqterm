@@ -12,6 +12,7 @@
 #include <sys/socket.h>
 #include <sys/stat.h>
 #include <sys/un.h>
+#include <time.h>
 #include <unistd.h>
 
 import sq.data;
@@ -31,6 +32,12 @@ constexpr int kStatusSuccess = 0;               // PackageInstaller.STATUS_SUCCE
 constexpr const char* kReceiver = "dev.squared.ResultReceiver";
 constexpr const char* kRequestExtra = "dev.squared.sqterm.REQUEST";  // which request a result answers
 constexpr auto kAnswerTimeout = std::chrono::minutes(10);  // a person is deciding
+constexpr auto kSlowAnswer = std::chrono::seconds(20);     // no prompt yet: say why it may be
+constexpr int kMaxConnections = 8;                         // served at once, each on its thread
+constexpr std::size_t kSharedFiles = 64;                   // files open remembers, newest kept
+constexpr jint kFlagGrantRead = 0x00000001;                // Intent.FLAG_GRANT_READ_URI_PERMISSION
+constexpr jint kModeReadOnly = 0x10000000;                 // ParcelFileDescriptor.MODE_READ_ONLY
+constexpr const char* kProvider = "dev.squared.FileProvider";
 
 /// PackageInstaller.STATUS_* by name, for the error's code.
 std::string status_name(int status) {
@@ -138,6 +145,86 @@ bool make_directories(const std::string& dir) {
     return !ec;
 }
 
+
+/// Writes all of `text` to the command, never raising SIGPIPE: false when
+/// the command has gone.
+bool send_all(int connection, std::string_view text) noexcept {
+    std::size_t sent = 0;
+    while (sent < text.size()) {
+        const ssize_t n = ::send(connection, text.data() + sent, text.size() - sent, MSG_NOSIGNAL);
+        if (n < 0 && errno == EINTR) continue;
+        if (n <= 0) return false;
+        sent += static_cast<std::size_t>(n);
+    }
+    return true;
+}
+
+/// Whether the command at the other end has closed its side for good (it
+/// ended, or was interrupted). Its write side ends with its request, so only
+/// a full hang-up counts.
+bool gone(int connection) noexcept {
+    pollfd p{connection, POLLIN, 0};
+    if (::poll(&p, 1, 0) <= 0) return false;
+    return (p.revents & (POLLHUP | POLLERR | POLLNVAL)) != 0;
+}
+
+/// A progress line, as the request asked for them.
+std::string progress_line(std::string_view text) {
+    return response(JsonValue(JsonValue::Object{{"sq", JsonValue(std::int64_t{1})}, {"progress", JsonValue(text)}}));
+}
+
+/// A file's MIME type by its extension; "" when Android does not know it.
+std::string mime_of(JNIEnv* env, const std::string& path) {
+    const auto slash = path.rfind('/');
+    const auto dot = path.rfind('.');
+    if (dot == std::string::npos || (slash != std::string::npos && dot < slash)) return {};
+    std::string extension = path.substr(dot + 1);
+    for (char& c : extension) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+    if (extension == "apk") return "application/vnd.android.package-archive";
+    if (env->PushLocalFrame(kFrame) != JNI_OK) return {};
+    std::string type;
+    jclass map_class = env->FindClass("android/webkit/MimeTypeMap");
+    if (map_class != nullptr && !env->ExceptionCheck()) {
+        jmethodID single = env->GetStaticMethodID(map_class, "getSingleton", "()Landroid/webkit/MimeTypeMap;");
+        jobject map = single != nullptr ? env->CallStaticObjectMethod(map_class, single) : nullptr;
+        jmethodID of = env->GetMethodID(map_class, "getMimeTypeFromExtension", "(Ljava/lang/String;)Ljava/lang/String;");
+        if (map != nullptr && of != nullptr && !env->ExceptionCheck())
+            type = string_of(env, env->CallObjectMethod(map, of, env->NewStringUTF(extension.c_str())));
+    }
+    if (env->ExceptionCheck()) env->ExceptionClear();
+    env->PopLocalFrame(nullptr);
+    return type;
+}
+
+/// A link rather than a path: a scheme before any slash (https:, mailto:).
+bool is_link(std::string_view target) {
+    const auto colon = target.find(':');
+    if (colon == std::string_view::npos || colon == 0) return false;
+    return std::ranges::all_of(target.substr(0, colon), [](char c) {
+        return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '+' || c == '-' ||
+               c == '.';
+    });
+}
+
+/// A path's last part, encoded for a URI's path (unreserved characters kept).
+std::string uri_name(const std::string& path) {
+    const auto slash = path.rfind('/');
+    const std::string name = slash == std::string::npos ? path : path.substr(slash + 1);
+    std::string out;
+    for (const unsigned char c : name) {
+        if ((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '-' || c == '_' ||
+            c == '.' || c == '~') {
+            out += static_cast<char>(c);
+        } else {
+            constexpr const char* hex = "0123456789ABCDEF";
+            out += '%';
+            out += hex[c >> 4];
+            out += hex[c & 15];
+        }
+    }
+    return out.empty() ? "file" : out;
+}
+
 }  // namespace
 
 Api& api() noexcept {
@@ -149,19 +236,29 @@ bool Api::start(ANativeActivity* activity) noexcept {
     if (vm_ != nullptr) return listen_fd_ >= 0;  // once a process
     vm_ = activity->vm;
     api_level_ = activity->sdkVersion;
+    // Request ids name PendingIntents, which outlive the process: from the
+    // clock, so a new process never reuses an old one's.
+    next_request_ = static_cast<int>((static_cast<std::uint32_t>(::time(nullptr)) & 0x3FFFFFU) << 8U) + 1;
     JNIEnv* env = activity->env;
     if (env->PushLocalFrame(kFrame) != JNI_OK) return false;
     jclass activity_class = env->GetObjectClass(activity->clazz);
     jmethodID get_application = env->GetMethodID(activity_class, "getApplicationContext", "()Landroid/content/Context;");
     jobject application = get_application != nullptr ? env->CallObjectMethod(activity->clazz, get_application) : nullptr;
     const std::string thrown = take_exception(env);
-    if (application != nullptr && thrown.empty()) context_ = env->NewGlobalRef(application);
+    if (application != nullptr && thrown.empty()) {
+        context_ = env->NewGlobalRef(application);
+        jclass context_class = env->GetObjectClass(application);
+        jmethodID get_package = env->GetMethodID(context_class, "getPackageName", "()Ljava/lang/String;");
+        if (get_package != nullptr) authority_ = string_of(env, env->CallObjectMethod(application, get_package)) + ".files";
+        if (env->ExceptionCheck()) env->ExceptionClear();
+    }
     env->PopLocalFrame(nullptr);
     if (context_ == nullptr) {
         say("no application context", thrown);
         return false;
     }
     receiver_ = register_receiver(activity);
+    provider_ = register_provider(activity);
 
     // The prefix's var/run/: files/usr, as the shell's $PREFIX (prefix.cpp).
     if (activity->internalDataPath == nullptr) return false;
@@ -178,7 +275,7 @@ bool Api::start(ANativeActivity* activity) noexcept {
     if (fd < 0) return false;
     ::unlink(path_.c_str());  // one left by a process that has gone
     if (::bind(fd, reinterpret_cast<sockaddr*>(&address), sizeof(address)) != 0 || ::chmod(path_.c_str(), 0600) != 0 ||
-        ::listen(fd, 4) != 0) {
+        ::listen(fd, 8) != 0) {
         say("cannot serve", path_ + ": " + std::strerror(errno));
         ::close(fd);
         return false;
@@ -189,12 +286,67 @@ bool Api::start(ANativeActivity* activity) noexcept {
     return true;
 }
 
+namespace {
+void (*glue_on_resume)(ANativeActivity*) = nullptr;
+void (*glue_on_pause)(ANativeActivity*) = nullptr;
+}  // namespace
+
+void Api::watch(ANativeActivity* activity) noexcept {
+    if (activity->callbacks->onResume != &Api::on_resume) {
+        glue_on_resume = activity->callbacks->onResume;
+        activity->callbacks->onResume = &Api::on_resume;
+    }
+    if (activity->callbacks->onPause != &Api::on_pause) {
+        glue_on_pause = activity->callbacks->onPause;
+        activity->callbacks->onPause = &Api::on_pause;
+    }
+}
+
+void Api::on_resume(ANativeActivity* activity) {
+    if (glue_on_resume != nullptr) glue_on_resume(activity);
+    Api& self = api();
+    self.in_front_.store(true);
+    if (self.context_ == nullptr) return;
+    // A confirmation Android sent while sqterm was away: now it can show.
+    JNIEnv* env = activity->env;
+    std::vector<std::pair<int, jobject>> waiting;
+    {
+        const std::lock_guard lock(self.results_mutex_);
+        for (auto& [id, request] : self.requests_) {
+            if (request.confirm == nullptr || request.replaced) continue;
+            waiting.emplace_back(id, request.confirm);
+            request.confirm = nullptr;
+        }
+    }
+    for (auto& [id, confirm] : waiting) {
+        std::string why;
+        const bool shown = self.start_confirmation(env, confirm, why);
+        env->DeleteGlobalRef(confirm);
+        say(shown ? "asking the person, back in front" : "confirmation not shown", std::to_string(id) + " " + why);
+        const std::lock_guard lock(self.results_mutex_);
+        if (!self.requests_.contains(id)) continue;
+        if (shown) {
+            self.note(id, "confirm on the screen: Android's prompt is showing");
+        } else {
+            self.requests_[id].outcome = Outcome{1, why.empty() ? "Android's confirmation could not be shown" : why, {}};
+        }
+    }
+    if (!waiting.empty()) self.results_changed_.notify_all();
+}
+
+void Api::on_pause(ANativeActivity* activity) {
+    api().in_front_.store(false);
+    if (glue_on_pause != nullptr) glue_on_pause(activity);
+}
+
 void Api::serve(std::stop_token stop) noexcept {
-    JNIEnv* env = nullptr;
-    JavaVMAttachArgs args{JNI_VERSION_1_6, "sqterm api", nullptr};
-    if (vm_->AttachCurrentThread(&env, &args) != JNI_OK || env == nullptr) {
-        say("cannot attach a thread to the VM");
-        return;
+    {
+        JNIEnv* env = nullptr;
+        JavaVMAttachArgs args{JNI_VERSION_1_6, "sqterm api", nullptr};
+        if (vm_->AttachCurrentThread(&env, &args) == JNI_OK && env != nullptr) {
+            if (receiver_) abandon_leftovers(env);
+            vm_->DetachCurrentThread();
+        }
     }
     while (!stop.stop_requested()) {
         pollfd p{listen_fd_, POLLIN, 0};
@@ -202,10 +354,28 @@ void Api::serve(std::stop_token stop) noexcept {
         if (ready <= 0) continue;
         const int connection = ::accept4(listen_fd_, nullptr, nullptr, SOCK_CLOEXEC);
         if (connection < 0) continue;
-        answer(connection, env);
-        ::close(connection);
+        if (connections_.load() >= kMaxConnections) {
+            send_all(connection, fail("busy", "sqterm is already serving " + std::to_string(kMaxConnections) +
+                                                  " commands; try again when one ends"));
+            ::close(connection);
+            continue;
+        }
+        // Each on its own thread: an install waiting on the person never
+        // holds up a status, a launch or the next install.
+        ++connections_;
+        std::thread([this, connection] {
+            JNIEnv* env = nullptr;
+            JavaVMAttachArgs args{JNI_VERSION_1_6, "sqterm api", nullptr};
+            if (vm_->AttachCurrentThread(&env, &args) == JNI_OK && env != nullptr) {
+                answer(connection, env);
+                vm_->DetachCurrentThread();
+            } else {
+                say("cannot attach a thread to the VM");
+            }
+            ::close(connection);
+            --connections_;
+        }).detach();
     }
-    vm_->DetachCurrentThread();
 }
 
 void Api::answer(int connection, JNIEnv* env) noexcept {
@@ -226,17 +396,10 @@ void Api::answer(int connection, JNIEnv* env) noexcept {
         if (request.size() > kRequestLimit) return;
         if (request.find('\n') != std::string::npos) break;
     }
-    const std::string reply = handle(request, env);
-    std::size_t sent = 0;
-    while (sent < reply.size()) {
-        const ssize_t n = ::write(connection, reply.data() + sent, reply.size() - sent);
-        if (n < 0 && errno == EINTR) continue;
-        if (n <= 0) return;
-        sent += static_cast<std::size_t>(n);
-    }
+    send_all(connection, handle(request, connection, env));
 }
 
-std::string Api::handle(std::string_view request, JNIEnv* env) noexcept {
+std::string Api::handle(std::string_view request, int connection, JNIEnv* env) noexcept {
     auto parsed = sq::data::parse_json(request);
     if (!parsed.has_value()) return fail("bad_request", "not JSON");
     const JsonValue& r = *parsed;
@@ -250,39 +413,63 @@ std::string Api::handle(std::string_view request, JNIEnv* env) noexcept {
     const std::string* name = command != nullptr ? command->string_if() : nullptr;
     if (name == nullptr) return fail("bad_request", "no command");
     const JsonValue* args = r.find("args");
+    const JsonValue* wants_progress = r.find("progress");
+    const bool progress = wants_progress != nullptr && wants_progress->boolean_if() != nullptr && *wants_progress->boolean_if();
+    const auto text_arg = [&](const char* key) -> const std::string* {
+        const JsonValue* v = args != nullptr ? args->find(key) : nullptr;
+        return v != nullptr ? v->string_if() : nullptr;
+    };
+    const auto flag_arg = [&](const char* key) {
+        const JsonValue* v = args != nullptr ? args->find(key) : nullptr;
+        return v != nullptr && v->boolean_if() != nullptr && *v->boolean_if();
+    };
 
     if (*name == "status") {
-        JsonValue::Array commands{JsonValue("status"), JsonValue("launch")};
+        JsonValue::Array commands{JsonValue("status"), JsonValue("launch"), JsonValue("open")};
         if (receiver_) {
             commands.emplace_back("install");
             commands.emplace_back("uninstall");
         }
         JsonValue::Object result{{"commands", JsonValue(std::move(commands))},
                                  {"api_level", JsonValue(std::int64_t{api_level_})},
-                                 {"can_install", JsonValue(can_install(env))}};
+                                 {"can_install", JsonValue(can_install(env))},
+                                 {"can_open_files", JsonValue(provider_)},
+                                 {"in_front", JsonValue(in_front_.load())}};
+        {
+            const std::lock_guard lock(results_mutex_);
+            result.emplace("waiting", JsonValue(static_cast<std::int64_t>(requests_.size())));
+        }
         // The installed APK: `apkpack verify` on it says which key signed it.
         if (const std::string apk = apk_path(env); !apk.empty()) result.emplace("apk", JsonValue(apk));
         return ok(JsonValue(std::move(result)));
     }
     if (*name == "launch") {
-        const JsonValue* package = args != nullptr ? args->find("package") : nullptr;
-        const std::string* p = package != nullptr ? package->string_if() : nullptr;
+        const std::string* p = text_arg("package");
         if (p == nullptr || !good_package(*p)) return fail("bad_request", "launch: args.package, a package name");
         const std::string why = launch(env, *p);
         if (!why.empty()) return fail("not_launched", why);
         return ok(JsonValue(JsonValue::Object{{"package", JsonValue(*p)}}));
     }
+    if (*name == "open") {
+        const std::string* t = text_arg("target");
+        if (t == nullptr || t->empty() || (!is_link(*t) && t->front() != '/'))
+            return fail("bad_request", "open: args.target, a file's absolute path or a link");
+        const std::string* type = text_arg("type");
+        const std::string why = open(env, *t, flag_arg("send"), flag_arg("chooser"), type != nullptr ? *type : "");
+        if (!why.empty()) return fail("not_opened", why);
+        return ok(JsonValue(JsonValue::Object{{"target", JsonValue(*t)}}));
+    }
     if (*name == "install" || *name == "uninstall") {
         if (!receiver_) return fail("unavailable", "this sqterm has no dev.squared.ResultReceiver: install a newer sqterm");
         const bool installing = *name == "install";
-        const JsonValue* what = args != nullptr ? args->find(installing ? "apk" : "package") : nullptr;
-        const std::string* w = what != nullptr ? what->string_if() : nullptr;
+        const std::string* w = text_arg(installing ? "apk" : "package");
         if (installing && (w == nullptr || w->empty() || w->front() != '/'))
             return fail("bad_request", "install: args.apk, the APK's absolute path");
         if (!installing && (w == nullptr || !good_package(*w)))
             return fail("bad_request", "uninstall: args.package, a package name");
         std::string why;
-        const auto outcome = installing ? install(env, *w, why) : uninstall(env, *w, why);
+        const auto outcome =
+            installing ? install(env, *w, connection, progress, why) : uninstall(env, *w, connection, progress, why);
         if (!outcome) return fail(installing ? "not_installed" : "not_uninstalled", why);
         if (outcome->status != kStatusSuccess) {
             std::string message = outcome->message;
@@ -298,7 +485,7 @@ std::string Api::handle(std::string_view request, JNIEnv* env) noexcept {
         }
         return ok(JsonValue(std::move(result)));
     }
-    return fail("unknown_command", *name + ": sqterm's API answers status, launch, install and uninstall");
+    return fail("unknown_command", *name + ": sqterm's API answers status, launch, open, install and uninstall");
 }
 
 std::string Api::apk_path(JNIEnv* env) noexcept {
@@ -307,12 +494,7 @@ std::string Api::apk_path(JNIEnv* env) noexcept {
     jclass context_class = env->GetObjectClass(context_);
     jmethodID code_path = env->GetMethodID(context_class, "getPackageCodePath", "()Ljava/lang/String;");
     auto s = code_path != nullptr ? static_cast<jstring>(env->CallObjectMethod(context_, code_path)) : nullptr;
-    if (take_exception(env).empty() && s != nullptr) {
-        if (const char* chars = env->GetStringUTFChars(s, nullptr); chars != nullptr) {
-            path = chars;
-            env->ReleaseStringUTFChars(s, chars);
-        }
-    }
+    if (take_exception(env).empty() && s != nullptr) path = string_of(env, s);
     env->PopLocalFrame(nullptr);
     return path;
 }
@@ -331,6 +513,7 @@ std::string Api::launch(JNIEnv* env, const std::string& package) noexcept {
     jobject intent = get_launch != nullptr ? env->CallObjectMethod(manager, get_launch, env->NewStringUTF(package.c_str())) : nullptr;
     why = take_exception(env);
     if (why.empty() && intent == nullptr) why = package + " is not installed, or has no launcher activity";
+    if (why.empty() && !in_front_.load()) why = "sqterm is not on screen, and Android lets it start an app only while it is";
     if (why.empty()) {
         jclass intent_class = env->GetObjectClass(intent);
         jmethodID add_flags = env->GetMethodID(intent_class, "addFlags", "(I)Landroid/content/Intent;");
@@ -341,6 +524,97 @@ std::string Api::launch(JNIEnv* env, const std::string& package) noexcept {
     }
     env->PopLocalFrame(nullptr);
     say(why.empty() ? "launched" : "not launched", why.empty() ? package : package + ": " + why);
+    return why;
+}
+
+std::string Api::open(JNIEnv* env, const std::string& target, bool send, bool chooser, std::string type) noexcept {
+    std::string path;
+    if (!is_link(target)) {
+        // The file must be one sqterm can read: the provider serves it as
+        // sqterm, through a token only this open knows.
+        struct stat st{};
+        if (::stat(target.c_str(), &st) != 0) return target + ": " + std::strerror(errno);
+        if (!S_ISREG(st.st_mode)) return target + ": not a file";
+        if (::access(target.c_str(), R_OK) != 0) return target + ": " + std::strerror(errno);
+        if (!provider_) return "this sqterm has no dev.squared.FileProvider, so it cannot hand files to other apps: install a newer sqterm";
+        path = target;
+        if (type.empty()) type = mime_of(env, path);
+        if (type.empty()) type = "application/octet-stream";
+    }
+    if (!in_front_.load()) return "sqterm is not on screen, and Android lets it open something only while it is";
+    if (env->PushLocalFrame(kFrame) != JNI_OK) return "out of memory";
+    std::string why;
+    std::string token;
+    if (!path.empty()) {
+        std::random_device random;
+        token = std::format("{:08x}{:08x}", random(), random());
+        const std::lock_guard lock(files_mutex_);
+        files_[token] = path;
+        file_order_.push_back(token);
+        while (file_order_.size() > kSharedFiles) {
+            files_.erase(file_order_.front());
+            file_order_.pop_front();
+        }
+    }
+    const std::string uri_text = path.empty() ? target : "content://" + authority_ + "/" + token + "/" + uri_name(path);
+    jclass uri_class = env->FindClass("android/net/Uri");
+    jobject uri = uri_class != nullptr
+                      ? env->CallStaticObjectMethod(uri_class,
+                                                    env->GetStaticMethodID(uri_class, "parse", "(Ljava/lang/String;)Landroid/net/Uri;"),
+                                                    env->NewStringUTF(uri_text.c_str()))
+                      : nullptr;
+    jclass intent_class = env->FindClass("android/content/Intent");
+    jobject intent = nullptr;
+    if (!thrown(env, why) && uri != nullptr && intent_class != nullptr) {
+        const char* action = send ? "android.intent.action.SEND" : "android.intent.action.VIEW";
+        intent = env->NewObject(intent_class, env->GetMethodID(intent_class, "<init>", "(Ljava/lang/String;)V"),
+                                env->NewStringUTF(action));
+    }
+    if (!thrown(env, why) && intent != nullptr) {
+        if (send) {
+            env->CallObjectMethod(intent, env->GetMethodID(intent_class, "setType", "(Ljava/lang/String;)Landroid/content/Intent;"),
+                                  env->NewStringUTF(type.empty() ? "text/plain" : type.c_str()));
+            if (path.empty()) {
+                env->CallObjectMethod(intent,
+                                      env->GetMethodID(intent_class, "putExtra",
+                                                       "(Ljava/lang/String;Ljava/lang/String;)Landroid/content/Intent;"),
+                                      env->NewStringUTF("android.intent.extra.TEXT"), env->NewStringUTF(target.c_str()));
+            } else {
+                env->CallObjectMethod(intent,
+                                      env->GetMethodID(intent_class, "putExtra",
+                                                       "(Ljava/lang/String;Landroid/os/Parcelable;)Landroid/content/Intent;"),
+                                      env->NewStringUTF("android.intent.extra.STREAM"), uri);
+            }
+        } else if (type.empty()) {
+            env->CallObjectMethod(intent, env->GetMethodID(intent_class, "setData", "(Landroid/net/Uri;)Landroid/content/Intent;"), uri);
+        } else {
+            env->CallObjectMethod(intent,
+                                  env->GetMethodID(intent_class, "setDataAndType",
+                                                   "(Landroid/net/Uri;Ljava/lang/String;)Landroid/content/Intent;"),
+                                  uri, env->NewStringUTF(type.c_str()));
+        }
+        jmethodID add_flags = env->GetMethodID(intent_class, "addFlags", "(I)Landroid/content/Intent;");
+        env->CallObjectMethod(intent, add_flags, kFlagActivityNewTask | (path.empty() ? 0 : kFlagGrantRead));
+        if (chooser && !thrown(env, why)) {
+            jmethodID create = env->GetStaticMethodID(intent_class, "createChooser",
+                                                      "(Landroid/content/Intent;Ljava/lang/CharSequence;)Landroid/content/Intent;");
+            jobject picked = create != nullptr ? env->CallStaticObjectMethod(intent_class, create, intent, nullptr) : nullptr;
+            if (!thrown(env, why) && picked != nullptr) {
+                intent = picked;
+                env->CallObjectMethod(intent, add_flags, kFlagActivityNewTask | (path.empty() ? 0 : kFlagGrantRead));
+            }
+        }
+    }
+    if (why.empty() && intent != nullptr) {
+        jclass context_class = env->GetObjectClass(context_);
+        env->CallVoidMethod(context_, env->GetMethodID(context_class, "startActivity", "(Landroid/content/Intent;)V"), intent);
+        why = take_exception(env);
+        if (why.find("ActivityNotFoundException") != std::string::npos)
+            why = "no app on this phone opens " + (type.empty() ? std::string("this link") : type);
+    }
+    if (why.empty() && intent == nullptr) why = "Android's intent could not be made";
+    env->PopLocalFrame(nullptr);
+    say(why.empty() ? "opened" : "not opened", why.empty() ? target : target + ": " + why);
     return why;
 }
 
@@ -374,6 +648,164 @@ bool Api::register_receiver(ANativeActivity* activity) noexcept {
     return done;
 }
 
+bool Api::register_provider(ANativeActivity* activity) noexcept {
+    JNIEnv* env = activity->env;
+    if (env->PushLocalFrame(kFrame) != JNI_OK) return false;
+    bool done = false;
+    std::string why;
+    jclass activity_class = env->GetObjectClass(activity->clazz);
+    jmethodID get_loader = env->GetMethodID(activity_class, "getClassLoader", "()Ljava/lang/ClassLoader;");
+    jobject loader = get_loader != nullptr ? env->CallObjectMethod(activity->clazz, get_loader) : nullptr;
+    jclass loader_class = env->FindClass("java/lang/ClassLoader");
+    jmethodID load = loader_class != nullptr
+                         ? env->GetMethodID(loader_class, "loadClass", "(Ljava/lang/String;)Ljava/lang/Class;")
+                         : nullptr;
+    if (!thrown(env, why) && loader != nullptr && load != nullptr) {
+        auto shim = static_cast<jclass>(env->CallObjectMethod(loader, load, env->NewStringUTF(kProvider)));
+        if (!thrown(env, why) && shim != nullptr) {
+            const std::array<JNINativeMethod, 6> natives{{
+                {"getType", "(Landroid/net/Uri;)Ljava/lang/String;", reinterpret_cast<void*>(&Api::provider_type)},
+                {"openFile", "(Landroid/net/Uri;Ljava/lang/String;)Landroid/os/ParcelFileDescriptor;",
+                 reinterpret_cast<void*>(&Api::provider_open)},
+                {"query",
+                 "(Landroid/net/Uri;[Ljava/lang/String;Ljava/lang/String;[Ljava/lang/String;Ljava/lang/String;)"
+                 "Landroid/database/Cursor;",
+                 reinterpret_cast<void*>(&Api::provider_query)},
+                {"insert", "(Landroid/net/Uri;Landroid/content/ContentValues;)Landroid/net/Uri;",
+                 reinterpret_cast<void*>(&Api::provider_insert)},
+                {"update", "(Landroid/net/Uri;Landroid/content/ContentValues;Ljava/lang/String;[Ljava/lang/String;)I",
+                 reinterpret_cast<void*>(&Api::provider_update)},
+                {"delete", "(Landroid/net/Uri;Ljava/lang/String;[Ljava/lang/String;)I",
+                 reinterpret_cast<void*>(&Api::provider_delete)},
+            }};
+            done = env->RegisterNatives(shim, natives.data(), static_cast<jint>(natives.size())) == JNI_OK;
+            thrown(env, why);
+        }
+    }
+    env->PopLocalFrame(nullptr);
+    say(done ? "dev.squared.FileProvider registered: open hands files to apps"
+             : "no dev.squared.FileProvider: open takes links only",
+        why);
+    return done;
+}
+
+std::string Api::shared_file(JNIEnv* env, jobject uri) {
+    if (uri == nullptr) return {};
+    jclass uri_class = env->GetObjectClass(uri);
+    const std::string authority =
+        string_of(env, env->CallObjectMethod(uri, env->GetMethodID(uri_class, "getAuthority", "()Ljava/lang/String;")));
+    const std::string path = string_of(env, env->CallObjectMethod(uri, env->GetMethodID(uri_class, "getPath", "()Ljava/lang/String;")));
+    if (env->ExceptionCheck()) {
+        env->ExceptionClear();
+        return {};
+    }
+    if (authority != authority_ || path.size() < 2 || path.front() != '/') return {};
+    const auto slash = path.find('/', 1);
+    const std::string token = path.substr(1, slash == std::string::npos ? std::string::npos : slash - 1);
+    const std::lock_guard lock(files_mutex_);
+    const auto found = files_.find(token);
+    return found != files_.end() ? found->second : std::string();
+}
+
+jstring Api::provider_type(JNIEnv* env, jobject /*self*/, jobject uri) {
+    const std::string path = api().shared_file(env, uri);
+    if (path.empty()) return nullptr;
+    std::string type = mime_of(env, path);
+    if (type.empty()) type = "application/octet-stream";
+    return env->NewStringUTF(type.c_str());
+}
+
+jobject Api::provider_open(JNIEnv* env, jobject /*self*/, jobject uri, jstring mode) {
+    const std::string path = api().shared_file(env, uri);
+    const std::string how = string_of(env, mode);
+    jclass not_found = env->FindClass("java/io/FileNotFoundException");
+    if (path.empty()) {
+        if (not_found != nullptr) env->ThrowNew(not_found, "sqterm shares no such file");
+        return nullptr;
+    }
+    if (how != "r") {
+        if (not_found != nullptr) env->ThrowNew(not_found, "sqterm shares files to read only");
+        return nullptr;
+    }
+    jclass file_class = env->FindClass("java/io/File");
+    jobject file = env->NewObject(file_class, env->GetMethodID(file_class, "<init>", "(Ljava/lang/String;)V"),
+                                  env->NewStringUTF(path.c_str()));
+    jclass pfd_class = env->FindClass("android/os/ParcelFileDescriptor");
+    jmethodID open_file =
+        env->GetStaticMethodID(pfd_class, "open", "(Ljava/io/File;I)Landroid/os/ParcelFileDescriptor;");
+    return env->CallStaticObjectMethod(pfd_class, open_file, file, kModeReadOnly);  // throws FileNotFoundException itself
+}
+
+jobject Api::provider_query(JNIEnv* env, jobject /*self*/, jobject uri, jobjectArray projection, jstring /*selection*/,
+                            jobjectArray /*selection_args*/, jstring /*sort*/) {
+    // What a viewer asks first: the file's name and size (OpenableColumns).
+    const std::string path = api().shared_file(env, uri);
+    if (path.empty()) return nullptr;
+    struct stat st{};
+    const std::int64_t size = ::stat(path.c_str(), &st) == 0 ? static_cast<std::int64_t>(st.st_size) : 0;
+    const auto slash = path.rfind('/');
+    const std::string name = slash == std::string::npos ? path : path.substr(slash + 1);
+    std::vector<std::string> columns;
+    if (projection == nullptr) {
+        columns = {"_display_name", "_size"};
+    } else {
+        const jsize n = env->GetArrayLength(projection);
+        for (jsize i = 0; i < n; ++i) {
+            const std::string column = string_of(env, env->GetObjectArrayElement(projection, i));
+            if (column == "_display_name" || column == "_size") columns.push_back(column);
+        }
+    }
+    jclass string_class = env->FindClass("java/lang/String");
+    jclass object_class = env->FindClass("java/lang/Object");
+    jobjectArray names = env->NewObjectArray(static_cast<jsize>(columns.size()), string_class, nullptr);
+    jobjectArray row = env->NewObjectArray(static_cast<jsize>(columns.size()), object_class, nullptr);
+    jclass long_class = env->FindClass("java/lang/Long");
+    jmethodID long_of = env->GetStaticMethodID(long_class, "valueOf", "(J)Ljava/lang/Long;");
+    for (std::size_t i = 0; i < columns.size(); ++i) {
+        env->SetObjectArrayElement(names, static_cast<jsize>(i), env->NewStringUTF(columns[i].c_str()));
+        jobject value = columns[i] == "_size" ? env->CallStaticObjectMethod(long_class, long_of, static_cast<jlong>(size))
+                                              : static_cast<jobject>(env->NewStringUTF(name.c_str()));
+        env->SetObjectArrayElement(row, static_cast<jsize>(i), value);
+    }
+    jclass cursor_class = env->FindClass("android/database/MatrixCursor");
+    jobject cursor = env->NewObject(cursor_class, env->GetMethodID(cursor_class, "<init>", "([Ljava/lang/String;)V"), names);
+    if (cursor != nullptr && !env->ExceptionCheck())
+        env->CallVoidMethod(cursor, env->GetMethodID(cursor_class, "addRow", "([Ljava/lang/Object;)V"), row);
+    return cursor;
+}
+
+jobject Api::provider_insert(JNIEnv* /*env*/, jobject /*self*/, jobject /*uri*/, jobject /*values*/) {
+    return nullptr;  // read only
+}
+
+jint Api::provider_update(JNIEnv* /*env*/, jobject /*self*/, jobject /*uri*/, jobject /*values*/, jstring /*selection*/,
+                          jobjectArray /*selection_args*/) {
+    return 0;
+}
+
+jint Api::provider_delete(JNIEnv* /*env*/, jobject /*self*/, jobject /*uri*/, jstring /*selection*/,
+                          jobjectArray /*selection_args*/) {
+    return 0;
+}
+
+void Api::note(int id, std::string text) {
+    const auto found = requests_.find(id);
+    if (found != requests_.end()) found->second.notes.push_back(std::move(text));
+}
+
+bool Api::start_confirmation(JNIEnv* env, jobject confirm, std::string& why) noexcept {
+    if (env->PushLocalFrame(kFrame) != JNI_OK) return false;
+    jclass confirm_class = env->GetObjectClass(confirm);
+    jmethodID add_flags = env->GetMethodID(confirm_class, "addFlags", "(I)Landroid/content/Intent;");
+    env->CallObjectMethod(confirm, add_flags, kFlagActivityNewTask);
+    jclass context_class = env->GetObjectClass(context_);
+    jmethodID start = env->GetMethodID(context_class, "startActivity", "(Landroid/content/Intent;)V");
+    env->CallVoidMethod(context_, start, confirm);
+    const bool shown = !thrown(env, why);
+    env->PopLocalFrame(nullptr);
+    return shown;
+}
+
 void Api::on_receive(JNIEnv* env, jobject /*receiver*/, jobject /*context*/, jobject intent) {
     Api& self = api();
     if (intent == nullptr || env->PushLocalFrame(kFrame) != JNI_OK) return;
@@ -389,22 +821,46 @@ void Api::on_receive(JNIEnv* env, jobject /*receiver*/, jobject /*context*/, job
     outcome.package =
         string_of(env, env->CallObjectMethod(intent, get_string, env->NewStringUTF("android.content.pm.extra.PACKAGE_NAME")));
     thrown(env, why);
+    {
+        // Nobody waits for it (its command ended, or a newer install took
+        // its place, or an earlier process asked): never show its prompt.
+        const std::lock_guard lock(self.results_mutex_);
+        const auto found = self.requests_.find(id);
+        if (found == self.requests_.end() || found->second.replaced) {
+            env->PopLocalFrame(nullptr);
+            say("result for no waiting request", std::to_string(id) + " " + status_name(outcome.status));
+            return;
+        }
+    }
     if (outcome.status == kStatusPendingUserAction) {
-        // Android's own screen, "Do you want to install this app?": start it
-        // and wait for the final status, which comes here again.
+        // Android's own screen, "Do you want to install this app?". Android
+        // blocks it, in silence, unless sqterm is on screen: start it now
+        // if it is, else keep it for on_resume.
         jmethodID get_parcelable =
             env->GetMethodID(intent_class, "getParcelableExtra", "(Ljava/lang/String;)Landroid/os/Parcelable;");
         jobject confirm = env->CallObjectMethod(intent, get_parcelable, env->NewStringUTF("android.intent.extra.INTENT"));
         if (!thrown(env, why) && confirm != nullptr) {
-            jclass confirm_class = env->GetObjectClass(confirm);
-            jmethodID add_flags = env->GetMethodID(confirm_class, "addFlags", "(I)Landroid/content/Intent;");
-            env->CallObjectMethod(confirm, add_flags, kFlagActivityNewTask);
-            jclass context_class = env->GetObjectClass(self.context_);
-            jmethodID start = env->GetMethodID(context_class, "startActivity", "(Landroid/content/Intent;)V");
-            env->CallVoidMethod(self.context_, start, confirm);
-            if (!thrown(env, why)) {
-                say("asking the person", std::to_string(id));
+            if (self.in_front_.load()) {
+                if (self.start_confirmation(env, confirm, why)) {
+                    say("asking the person", std::to_string(id));
+                    const std::lock_guard lock(self.results_mutex_);
+                    if (auto found = self.requests_.find(id); found != self.requests_.end()) found->second.asked = true;
+                    self.note(id, "confirm on the screen: Android's prompt is showing");
+                    env->PopLocalFrame(nullptr);
+                    self.results_changed_.notify_all();
+                    return;
+                }
+            } else {
+                say("keeping the confirmation until sqterm is back on screen", std::to_string(id));
+                const std::lock_guard lock(self.results_mutex_);
+                if (auto found = self.requests_.find(id); found != self.requests_.end()) {
+                    found->second.asked = true;
+                    if (found->second.confirm != nullptr) env->DeleteGlobalRef(found->second.confirm);
+                    found->second.confirm = env->NewGlobalRef(confirm);
+                }
+                self.note(id, "Android's prompt is ready: switch back to sqterm and it shows there");
                 env->PopLocalFrame(nullptr);
+                self.results_changed_.notify_all();
                 return;
             }
         }
@@ -415,16 +871,77 @@ void Api::on_receive(JNIEnv* env, jobject /*receiver*/, jobject /*context*/, job
     say("result", std::to_string(id) + " " + status_name(outcome.status) + " " + outcome.message);
     {
         const std::lock_guard lock(self.results_mutex_);
-        self.results_[id] = std::move(outcome);
+        if (auto found = self.requests_.find(id); found != self.requests_.end()) found->second.outcome = std::move(outcome);
     }
     self.results_changed_.notify_all();
 }
 
-std::optional<Api::Outcome> Api::wait_for(int id) noexcept {
+std::optional<Api::Outcome> Api::wait_for(JNIEnv* env, int id, int connection, bool progress, std::string& why) noexcept {
+    const auto began = std::chrono::steady_clock::now();
+    bool told_slow = false;
+    std::optional<Outcome> outcome;
+    int session = -1;
+    bool installing = true;
+    bool replaced = false;
+    bool left = false;
     std::unique_lock lock(results_mutex_);
-    if (!results_changed_.wait_for(lock, kAnswerTimeout, [&] { return results_.contains(id); })) return std::nullopt;
-    Outcome outcome = std::move(results_.at(id));
-    results_.erase(id);
+    for (;;) {
+        const auto found = requests_.find(id);
+        if (found == requests_.end()) {
+            why = "the request was forgotten before Android answered";
+            break;
+        }
+        Request& request = found->second;
+        session = request.session;
+        installing = request.installing;
+        if (request.outcome) {
+            outcome = std::move(request.outcome);
+            break;
+        }
+        if (request.replaced) {
+            replaced = true;
+            break;
+        }
+        std::deque<std::string> notes;
+        notes.swap(request.notes);
+        const auto waited = std::chrono::steady_clock::now() - began;
+        if (!request.asked && !told_slow && waited >= kSlowAnswer) {
+            told_slow = true;
+            notes.push_back(installing ? "Android has not asked yet: it may still be checking the APK (Play Protect "
+                                         "scans can take a while). Keep sqterm on screen."
+                                       : "Android has not asked yet. Keep sqterm on screen.");
+        }
+        if (waited >= kAnswerTimeout) {
+            why = request.asked ? "no answer to Android's prompt in 10 minutes" : "Android did not ask in 10 minutes";
+            break;
+        }
+        lock.unlock();
+        if (gone(connection)) {
+            left = true;
+        } else if (progress) {
+            for (const std::string& text : notes) {
+                if (!send_all(connection, progress_line(text))) {
+                    left = true;
+                    break;
+                }
+            }
+        }
+        lock.lock();
+        if (left) break;
+        results_changed_.wait_for(lock, std::chrono::milliseconds(250));
+    }
+    // Over: forget it, so a late result shows nothing.
+    if (auto found = requests_.find(id); found != requests_.end()) {
+        if (found->second.confirm != nullptr) env->DeleteGlobalRef(found->second.confirm);
+        requests_.erase(found);
+    }
+    lock.unlock();
+    if (!outcome && installing && session >= 0) abandon(env, session);
+    if (replaced) why = "replaced by a newer sqterm-install; this one was abandoned";
+    if (left) {
+        why = "the command ended before Android answered; abandoned";
+        say("abandoned: its command ended", std::to_string(id));
+    }
     return outcome;
 }
 
@@ -456,6 +973,45 @@ jobject Api::package_installer(JNIEnv* env) noexcept {
     jclass manager_class = env->GetObjectClass(manager);
     return env->CallObjectMethod(
         manager, env->GetMethodID(manager_class, "getPackageInstaller", "()Landroid/content/pm/PackageInstaller;"));
+}
+
+void Api::abandon(JNIEnv* env, int session) noexcept {
+    if (env->PushLocalFrame(kFrame) != JNI_OK) return;
+    std::string why;
+    jobject installer = package_installer(env);
+    if (!thrown(env, why) && installer != nullptr) {
+        env->CallVoidMethod(installer, env->GetMethodID(env->GetObjectClass(installer), "abandonSession", "(I)V"), session);
+        thrown(env, why);  // already over: nothing to abandon
+    }
+    env->PopLocalFrame(nullptr);
+    say("abandoned session", std::to_string(session) + (why.empty() ? "" : " (" + why + ")"));
+}
+
+void Api::abandon_leftovers(JNIEnv* env) noexcept {
+    if (env->PushLocalFrame(kFrame) != JNI_OK) return;
+    std::string why;
+    std::vector<int> sessions;
+    jobject installer = package_installer(env);
+    if (!thrown(env, why) && installer != nullptr) {
+        jobject list = env->CallObjectMethod(
+            installer, env->GetMethodID(env->GetObjectClass(installer), "getMySessions", "()Ljava/util/List;"));
+        if (!thrown(env, why) && list != nullptr) {
+            jclass list_class = env->FindClass("java/util/List");
+            jmethodID size = env->GetMethodID(list_class, "size", "()I");
+            jmethodID get = env->GetMethodID(list_class, "get", "(I)Ljava/lang/Object;");
+            const jint n = env->CallIntMethod(list, size);
+            for (jint i = 0; i < n && !thrown(env, why); ++i) {
+                jobject info = env->CallObjectMethod(list, get, i);
+                if (thrown(env, why) || info == nullptr) break;
+                jmethodID get_id = env->GetMethodID(env->GetObjectClass(info), "getSessionId", "()I");
+                sessions.push_back(env->CallIntMethod(info, get_id));
+                env->DeleteLocalRef(info);
+            }
+        }
+    }
+    env->PopLocalFrame(nullptr);
+    for (const int session : sessions) abandon(env, session);
+    if (!sessions.empty()) say("abandoned sessions an earlier sqterm left", std::to_string(sessions.size()));
 }
 
 bool Api::can_install(JNIEnv* env) noexcept {
@@ -495,7 +1051,8 @@ std::optional<std::int64_t> Api::version_code(JNIEnv* env, const std::string& pa
     return code;
 }
 
-std::optional<Api::Outcome> Api::install(JNIEnv* env, const std::string& apk, std::string& why) noexcept {
+std::optional<Api::Outcome> Api::install(JNIEnv* env, const std::string& apk, int connection, bool progress,
+                                         std::string& why) noexcept {
     const int fd = ::open(apk.c_str(), O_RDONLY | O_CLOEXEC);
     if (fd < 0) {
         why = apk + ": " + std::strerror(errno);
@@ -512,7 +1069,17 @@ std::optional<Api::Outcome> Api::install(JNIEnv* env, const std::string& apk, st
         why = "out of memory";
         return std::nullopt;
     }
+    // One install at a time: one still waiting (its command suspended, or
+    // its prompt never seen) gives way to this one, and is abandoned.
+    {
+        const std::lock_guard lock(results_mutex_);
+        for (auto& [id, request] : requests_) {
+            if (request.installing) request.replaced = true;
+        }
+    }
+    results_changed_.notify_all();
     int id = 0;
+    jint session_id = -1;
     bool committed = false;
     jobject installer = package_installer(env);
     jobject session = nullptr;
@@ -523,13 +1090,11 @@ std::optional<Api::Outcome> Api::install(JNIEnv* env, const std::string& apk, st
         jobject params = params_class != nullptr
                              ? env->NewObject(params_class, env->GetMethodID(params_class, "<init>", "(I)V"), 1)  // MODE_FULL_INSTALL
                              : nullptr;
-        const jint session_id =
-            params != nullptr
-                ? env->CallIntMethod(installer,
-                                     env->GetMethodID(installer_class, "createSession",
-                                                      "(Landroid/content/pm/PackageInstaller$SessionParams;)I"),
-                                     params)
-                : 0;
+        if (!thrown(env, why) && params != nullptr)
+            session_id = env->CallIntMethod(installer,
+                                            env->GetMethodID(installer_class, "createSession",
+                                                             "(Landroid/content/pm/PackageInstaller$SessionParams;)I"),
+                                            params);
         if (!thrown(env, why) && params != nullptr)
             session = env->CallObjectMethod(
                 installer, env->GetMethodID(installer_class, "openSession", "(I)Landroid/content/pm/PackageInstaller$Session;"),
@@ -572,12 +1137,19 @@ std::optional<Api::Outcome> Api::install(JNIEnv* env, const std::string& apk, st
             {
                 const std::lock_guard lock(results_mutex_);
                 id = next_request_++;
+                Request& request = requests_[id];
+                request.installing = true;
+                request.session = session_id;
             }
             jobject sender = result_sender(env, id);
             if (!thrown(env, why) && sender != nullptr) {
                 env->CallVoidMethod(session,
                                     env->GetMethodID(session_class, "commit", "(Landroid/content/IntentSender;)V"), sender);
                 committed = !thrown(env, why);
+            }
+            if (!committed) {
+                const std::lock_guard lock(results_mutex_);
+                requests_.erase(id);
             }
         }
         if (!committed) {
@@ -595,12 +1167,15 @@ std::optional<Api::Outcome> Api::install(JNIEnv* env, const std::string& apk, st
         return std::nullopt;
     }
     say("installing", apk);
-    auto outcome = wait_for(id);
-    if (!outcome) why = "no answer from Android in 10 minutes";
-    return outcome;
+    if (progress) {
+        send_all(connection, progress_line(in_front_.load() ? "handed to Android; waiting for its prompt"
+                                                            : "handed to Android; its prompt shows when sqterm is on screen"));
+    }
+    return wait_for(env, id, connection, progress, why);
 }
 
-std::optional<Api::Outcome> Api::uninstall(JNIEnv* env, const std::string& package, std::string& why) noexcept {
+std::optional<Api::Outcome> Api::uninstall(JNIEnv* env, const std::string& package, int connection, bool progress,
+                                           std::string& why) noexcept {
     if (env->PushLocalFrame(kFrame) != JNI_OK) {
         why = "out of memory";
         return std::nullopt;
@@ -612,6 +1187,7 @@ std::optional<Api::Outcome> Api::uninstall(JNIEnv* env, const std::string& packa
         {
             const std::lock_guard lock(results_mutex_);
             id = next_request_++;
+            requests_[id].installing = false;
         }
         jobject sender = result_sender(env, id);
         if (!thrown(env, why) && sender != nullptr) {
@@ -621,6 +1197,10 @@ std::optional<Api::Outcome> Api::uninstall(JNIEnv* env, const std::string& packa
                                 env->NewStringUTF(package.c_str()), sender);
             asked = !thrown(env, why);
         }
+        if (!asked) {
+            const std::lock_guard lock(results_mutex_);
+            requests_.erase(id);
+        }
     }
     env->PopLocalFrame(nullptr);
     if (!asked) {
@@ -628,9 +1208,7 @@ std::optional<Api::Outcome> Api::uninstall(JNIEnv* env, const std::string& packa
         return std::nullopt;
     }
     say("uninstalling", package);
-    auto outcome = wait_for(id);
-    if (!outcome) why = "no answer from Android in 10 minutes";
-    return outcome;
+    return wait_for(env, id, connection, progress, why);
 }
 
 }  // namespace sq_android

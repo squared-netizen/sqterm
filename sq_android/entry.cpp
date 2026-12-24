@@ -2506,6 +2506,9 @@ extern "C" JNIEXPORT void squared_on_create(ANativeActivity* activity, void* sav
     // process: launching apps from the shell, with no adb.
     static_cast<void>(sq_android::api().start(activity));
     ANativeActivity_onCreate(activity, saved_state, saved_state_size);
+    // The API follows onResume and onPause: Android shows an install's
+    // confirmation only while sqterm is on screen.
+    sq_android::api().watch(activity);
     glue_on_destroy = activity->callbacks->onDestroy;
     activity->callbacks->onDestroy = squared_on_destroy;
 }

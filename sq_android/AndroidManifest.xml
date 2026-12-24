@@ -95,5 +95,15 @@
         <receiver
             android:name="dev.squared.ResultReceiver"
             android:exported="false" />
+        <!-- dev.squared.FileProvider: sqterm-open (docs/install-api.md) hands
+             a file to another app (a viewer, Android's installer) as a
+             content:// URI, read only, through a token only that open knows.
+             Its methods are native (sq_android/api.cpp). Not exported: an
+             app reads only the one file it was granted. -->
+        <provider
+            android:name="dev.squared.FileProvider"
+            android:authorities="dev.squared.sqterm.files"
+            android:exported="false"
+            android:grantUriPermissions="true" />
     </application>
 </manifest>
