@@ -5,7 +5,8 @@ Status: agreed (2026-11-22). Built: `status`, `launch`, `install`,
 `sqterm-launch`, `sqterm-install`, `sqterm-uninstall` and `sqterm-open`
 (the sqterm-tools sqterm package, version 4); squared's `build/android.lua`
 uses them inside sqterm. Still to do: `usb` and `sqterm-adb`. The install
-hang of 2026-12-23/24 and its fix: "Waiting on the person", below.
+hang of 2026-12-23/24 and its fix: "Waiting on the person", below. Since
+2026-12-24 the app's side is squared's `sq.android`, shared with sqIDE.
 
 ## What it is for
 
@@ -34,7 +35,9 @@ sqmake run ─► squared/build/android.lua ─► sqterm-install ─► sqterm 
                                             (commands)        startActivity
 ```
 
-1. **The app's side**, in sqterm (`sq_android/`): a small service on a Unix
+1. **The app's side**, squared's `sq.android` (its `docs/developer/android.md`;
+   sqterm's own `sq_android/api.cpp` until 2026-12-24, moved so sqIDE, which
+   has sqterm's shell, serves the same code): a small service on a Unix
    socket, `$PREFIX/var/run/sqterm.sock`. Only sqterm's own user can open it
    (it sits in the app's private files), which is exactly the user every
    shell and tool in sqterm runs as; nothing else on the phone can reach it.
