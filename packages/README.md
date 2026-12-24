@@ -19,8 +19,14 @@ one shorter). `pkg` itself is such a program, so it keeps sqterm's folder
 backwards (`built_prefix()`), where the rewrite cannot reach it: pkg 3 held
 it as it reads, had it rewritten to sqIDE's when it landed there, and then
 took sqIDE's folder for sqterm's and rewrote nothing it installed after.
-`pkg relocate` rewrites what it left. A plan for packages that work in any
-app built on sqterm: docs/plans/packages-for-every-app.md.
+`pkg relocate` rewrites what it left. Since pkg 5 a package's manifest may
+name the folder it was built for (`consumers.sqterm.built_prefix`; one that
+names none was built for sqterm's) and the files that keep it
+(`holds_prefix`): both unpackers rewrite from that folder, and the app,
+each time it starts, rewrites any listed file that still holds it (a
+package an older pkg installed). pkg 5 reads the release's `index-4` first.
+A plan for packages that work in any app built on sqterm:
+docs/plans/packages-for-every-app.md.
 
 **Two kinds of package.** What `pkg` installs here are *sqterm packages*:
 programs and files for sqterm's prefix (zsh, llvm, sqmake, sqedit, and
@@ -317,7 +323,8 @@ pkg install ./zsh-5.9.2.tar       # or a file (what it needs, too, if an index k
 pkg remove runtimes               # refused while lldb is installed (--force to insist)
 pkg backup zsh /sdcard/Download   # zsh-5.9.2.tar: its files as a package again
 pkg clean                         # empty the internal archive
-pkg relocate                      # another app's folder: files still naming sqterm's, rewritten
+pkg relocate                      # files still naming the folder they were built for, rewritten (as the app at start)
+pkg relocate --all git            # every file of git looked at, not only those its manifest lists
 pkg info lldb                     # version, key, size, licence, needs, needed by, where its archive is
 pkg owns clang                    # which package installed bin/clang (or any path in the prefix)
 pkg install lldb --from sqterm    # one source only: archive, sqterm (the packages folder) or repo
