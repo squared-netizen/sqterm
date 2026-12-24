@@ -87,6 +87,29 @@ jobs:
           nvim --headless -u NONE -l packages/nvim-sqide/test/tabs_test.lua
           nvim --headless -u NONE -l packages/nvim-sqide/test/click_test.lua
           nvim --headless -u NONE -l packages/nvim-sqide/test/swap_test.lua
+  # pkg built for this machine installs a made-up package built for another
+  # folder, as a tarball and as a cartridge, and the folder is rewritten:
+  # sq_app/pkg/test/host.sh (docs/plans/packages-for-every-app.md, step 2).
+  relocation:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v6
+      - name: clang 23 for this machine
+        run: |
+          curl -fsSL https://apt.llvm.org/llvm-snapshot.gpg.key | sudo tee /etc/apt/trusted.gpg.d/apt.llvm.org.asc > /dev/null
+          echo "deb http://apt.llvm.org/noble/ llvm-toolchain-noble-23 main" | sudo tee /etc/apt/sources.list.d/llvm-23.list
+          sudo apt-get update -q
+          sudo apt-get install -y --no-install-recommends clang-23 lld-23 llvm-23 libc++-23-dev libc++abi-23-dev
+      - name: sqmake for this machine
+        run: |
+          set -euo pipefail
+          llvm=/usr/lib/llvm-23/bin
+          tag=$(bash -c ". packages/sqmake/recipe.sh; echo v\$version")
+          git clone --quiet --depth 1 --branch "$tag" https://github.com/squared-netizen/sqmake "$RUNNER_TEMP/sqmake"
+          (cd "$RUNNER_TEMP/sqmake" && CXX=$llvm/clang++ CC=$llvm/clang AR=$llvm/llvm-ar sh tools/bootstrap.sh)
+          echo "$RUNNER_TEMP/sqmake/build" >> "$GITHUB_PATH"
+      - name: tests
+        run: bash sq_app/pkg/test/host.sh
   packages:
     runs-on: ubuntu-24.04
     timeout-minutes: 350
