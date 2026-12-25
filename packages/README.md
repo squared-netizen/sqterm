@@ -349,11 +349,19 @@ pkg backup zsh /sdcard/Download   # zsh-5.9.2.tar: its files as a package again
 pkg clean                         # empty the internal archive
 pkg relocate                      # files still naming the folder they were built for, rewritten (as the app at start)
 pkg relocate --all git            # every file of git looked at, not only those its manifest lists
-pkg info lldb                     # version, key, size, licence, needs, needed by, where its archive is
+pkg info lldb                     # version, key, size, licence, in the APK, needs, needed by, its archive
 pkg owns clang                    # which package installed bin/clang (or any path in the prefix)
 pkg install lldb --from sqterm    # one source only: archive, sqterm (the packages folder) or repo
 pkg upgrade --from repo           # the release's index and fresh downloads, whatever is here
 ```
+
+**`pkg info`.** One line a fact, its label in the first 12 columns.
+`in the APK` is the index's `bundled`: yes when the default APK carries the
+package (the "all" test APK carries every package, "basic" only zsh and pkg).
+`its archive` names where this very archive already is on the phone (pkg's
+archive, the packages folder, Downloads), or says it is only in the repo and
+install downloads it. Tested by sq_app/pkg/test/info_test.sh (CI's
+relocation job, through host.sh).
 
 **One source: `--from`.** `install`, `upgrade`, `update` and `search` look
 everywhere in turn unless told otherwise. `--from archive` uses only the

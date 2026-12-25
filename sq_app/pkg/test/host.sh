@@ -1,8 +1,9 @@
 #!/usr/bin/env bash
 # sq_app/pkg/test/host.sh [OUT]: pkg and the cartridges' packer built for
 # this machine (sqmake on PATH, clang 23 and its libc++ at LLVM_BIN), into
-# OUT (default build/pkg-host), then relocation_test.sh run with them. What
-# CI's relocation job runs; on a phone, packages/pkg/recipe.sh builds pkg.
+# OUT (default build/pkg-host), then relocation_test.sh and info_test.sh run
+# with them. What CI's relocation job runs; on a phone, packages/pkg/recipe.sh
+# builds pkg.
 set -euo pipefail
 ROOT=$(cd "$(dirname "${BASH_SOURCE[0]}")/../../.." && pwd -P)
 OUT=${1:-$ROOT/build/pkg-host}
@@ -27,3 +28,4 @@ std=$(ls "$LLVM_BIN"/../share/libc++/v1/std.cppm 2>/dev/null | head -n 1 || true
     sqmake -f tools/cartridge/build.lua "$OUT/cartridge/sqterm-pack" > "$OUT/cartridge.log" 2>&1 ) ||
   { cat "$OUT/cartridge.log" >&2; echo "host.sh: sqterm-pack did not build" >&2; exit 1; }
 PACK=$OUT/cartridge/sqterm-pack bash "$ROOT/sq_app/pkg/test/relocation_test.sh" "$OUT/pkg/pkg"
+bash "$ROOT/sq_app/pkg/test/info_test.sh" "$OUT/pkg/pkg"
