@@ -6,7 +6,8 @@
 //                                    and the index's key where it differs
 //   pkg info NAME                    installed or not: version, key, size,
 //                                    licence, the index's, needs, needed by,
-//                                    where its archive already is
+//                                    whether the APK carries it, where
+//                                    its archive already is
 //   pkg files NAME                   the files a package installed
 //   pkg owns PATH|COMMAND            which package installed a file
 //                                    (pkg owns clang: bin/clang)
@@ -1083,18 +1084,26 @@ int cmd_info(const std::string& name) {
     }
     if (a != nullptr) {
         row("index", a->version + " (" + a->key + ")" + (m && m->key == a->key ? ", the same" : m ? ", differs (pkg upgrade)" : ""));
-        row("in the default APK", a->bundled ? "yes" : "no (basic and all APKs differ: archive at says)");
+        // The index's `bundled`: whether the default APK carries it. The
+        // "all" test APK carries every package; "basic" only zsh and pkg.
+        row("in the APK", a->bundled ? "yes (the default and \"all\" APKs carry it)"
+                                     : "no (only the \"all\" APK carries it)");
         std::string needs;
         for (const std::string& n : a->needs) needs += (needs.empty() ? "" : " ") + n;
         row("needs", needs.empty() ? "nothing" : needs);
         // Where this very archive already is (named, not checked: install checks).
-        std::string here;
-        const std::pair<const char*, std::string> places[] = {
-            {"archive", archive_dir()}, {"sqterm", packages_dir()}, {"download", std::string(download_dir)}};
-        for (const auto& [label, dir] : places) {
-            if (::access((dir + "/" + a->asset()).c_str(), R_OK) == 0) here += (here.empty() ? "" : ", ") + std::string(label);
+        std::vector<std::string> here;
+        const std::pair<const char*, std::string> places[] = {{"pkg's archive", archive_dir()},
+                                                              {"the packages folder", packages_dir()},
+                                                              {"Downloads", std::string(download_dir)}};
+        for (const auto& [place, dir] : places) {
+            if (::access((dir + "/" + a->asset()).c_str(), R_OK) == 0) here.emplace_back(place);
         }
-        row("archive at", here.empty() ? "the repo only" : here + ", and the repo");
+        std::string where;
+        for (std::size_t i = 0; i < here.size(); ++i) {
+            where += (i == 0 ? "" : i + 1 == here.size() ? " and " : ", ") + here[i];
+        }
+        row("its archive", here.empty() ? "only in the repo (install downloads it)" : "in " + where + ", and in the repo");
     }
     std::string needed_by;
     if (index) {
