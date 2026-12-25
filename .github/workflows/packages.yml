@@ -89,7 +89,9 @@ jobs:
           nvim --headless -u NONE -l packages/nvim-sqide/test/swap_test.lua
   # pkg built for this machine installs a made-up package built for another
   # folder, as a tarball and as a cartridge, and the folder is rewritten:
-  # sq_app/pkg/test/host.sh (docs/plans/packages-for-every-app.md, step 2).
+  # sq_app/pkg/test/host.sh. Then the real programs that keep their folder
+  # are built for the placeholder, moved and run: tools/relocation_smoke.sh
+  # (docs/plans/packages-for-every-app.md, step 2).
   relocation:
     runs-on: ubuntu-24.04
     steps:
@@ -100,16 +102,27 @@ jobs:
           echo "deb http://apt.llvm.org/noble/ llvm-toolchain-noble-23 main" | sudo tee /etc/apt/sources.list.d/llvm-23.list
           sudo apt-get update -q
           sudo apt-get install -y --no-install-recommends clang-23 lld-23 llvm-23 libc++-23-dev libc++abi-23-dev
-      - name: sqmake for this machine
+      - name: sqmake and sqedit for this machine
         run: |
           set -euo pipefail
+          sudo apt-get install -y --no-install-recommends zstd xz-utils
           llvm=/usr/lib/llvm-23/bin
-          tag=$(bash -c ". packages/sqmake/recipe.sh; echo v\$version")
-          git clone --quiet --depth 1 --branch "$tag" https://github.com/squared-netizen/sqmake "$RUNNER_TEMP/sqmake"
+          for name in sqmake sqedit; do
+            tag=$(bash -c ". packages/$name/recipe.sh; echo v\$version")
+            git clone --quiet --depth 1 --branch "$tag" "https://github.com/squared-netizen/$name" "$RUNNER_TEMP/$name"
+          done
           (cd "$RUNNER_TEMP/sqmake" && CXX=$llvm/clang++ CC=$llvm/clang AR=$llvm/llvm-ar sh tools/bootstrap.sh)
+          CXX=$llvm/clang++ CC=$llvm/clang "$RUNNER_TEMP/sqmake/build/sqmake" -C "$RUNNER_TEMP/sqedit" -j4 build/sqedit
+          echo "$RUNNER_TEMP/sqedit/build" >> "$GITHUB_PATH"
           echo "$RUNNER_TEMP/sqmake/build" >> "$GITHUB_PATH"
-      - name: tests
+      - name: pkg rewrites a made-up package
         run: bash sq_app/pkg/test/host.sh
+      # The programs that keep their folder, built for the placeholder,
+      # moved into a short folder by that pkg, and run there.
+      - name: the programs that keep their folder, moved and run
+        run: |
+          bash tools/fetch_packages.sh --sources ncurses bash make lua zsh
+          CC=/usr/lib/llvm-23/bin/clang bash tools/relocation_smoke.sh build/pkg-host/pkg/pkg
   packages:
     runs-on: ubuntu-24.04
     timeout-minutes: 350
@@ -319,35 +332,24 @@ jobs:
 
       # What pkg reads (pkg update, upgrade, install NAME): for each package
       # main's recipes ask for, its version, key, whether the APK carries it,
-      # its archive's sha256 and what it needs at run time (packages/needs),
-      # in build order. Written on every run on
-      # main, also when nothing was built: a recipe changed back to an
+      # its cartridge's sha256 and what it needs at run time (packages/needs),
+      # in build order: index-4, which pkg 5 reads first. Written on every
+      # run on main, also when nothing was built: a recipe changed back to an
       # earlier key needs no build, only this. Replaced in place (--clobber);
       # tools/prune_release.sh keeps it.
+      #
+      # `index` (tarballs) and `index-3` (cartridges) are no longer written:
+      # they stay as the last release built for sqterm's folder, which pkg 4
+      # and older can rewrite, and prune_release.sh keeps every archive they
+      # name. The packages built for the placeholder (packages/build.sh)
+      # are named only in index-4, so an older pkg never installs one it
+      # cannot rewrite (docs/plans/packages-for-every-app.md, "Moving over").
       - name: The release's index, for pkg
         if: github.ref == 'refs/heads/main'
         run: |
           mkdir -p shas
           {
-            echo "sqterm release index 2"
-            while read -r name version key bundled; do
-              asset=$name-$version-$key.tar.zst
-              if [ -f "dist/$asset.sha256" ]; then
-                cp "dist/$asset.sha256" shas/
-              else
-                gh release download "$RELEASE" -p "$asset.sha256" -D shas --clobber
-              fi
-              sha=$(cut -d ' ' -f 1 "shas/$asset.sha256")
-              [ ${#sha} -eq 64 ] || { echo "no sha256 for $asset" >&2; exit 1; }
-              needs=$(while read -r n rest; do if [ "$n" = "$name:" ]; then read -r -a w <<< "$rest"; (IFS=,; echo "${w[*]}"); fi; done < packages/needs)
-              echo "$name $version $key $bundled $sha ${needs:--}"
-            done < keys.txt
-          } > index
-          cat index
-          # The same for the cartridges: index-3, which the pkg that reads
-          # .sq takes (the pkg already on phones reads `index`, the tarballs).
-          {
-            echo "sqterm release index 3"
+            echo "sqterm release index 4"
             while read -r name version key bundled; do
               asset=$name-$version-$key.sq
               if [ -f "dist/$asset.sha256" ]; then
@@ -360,6 +362,6 @@ jobs:
               needs=$(while read -r n rest; do if [ "$n" = "$name:" ]; then read -r -a w <<< "$rest"; (IFS=,; echo "${w[*]}"); fi; done < packages/needs)
               echo "$name $version $key $bundled $sha ${needs:--}"
             done < keys.txt
-          } > index-3
-          cat index-3
-          gh release upload "$RELEASE" index index-3 --clobber
+          } > index-4
+          cat index-4
+          gh release upload "$RELEASE" index-4 --clobber
