@@ -3,7 +3,8 @@
 A plan, Dec 24 2026. Status: step 1 built (pkg 4, PR 210); step 3's build
 folder decided (Jesse, Dec 24 3:15 PM: "Long stand-in folder"); steps 2 to
 6 worked out below ("Steps 2 to 6, in detail"). Built: the reading half of
-step 2 and step 5 (pkg 5, PR 214); the rest of steps 2 to 4 (the rebuild).
+step 2 and step 5 (pkg 5, PR 214); the rest of steps 2 to 4 (PR 215, every
+package rebuilt for the placeholder); step 6 (docs/apps-on-sqterm.md).
 
 ## The goal
 
