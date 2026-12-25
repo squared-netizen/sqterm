@@ -67,10 +67,12 @@ it there from the first start; a `sqcart --version`.
 
 1. **sqcart** (squared-netizen/sqcart): its usage and errors say `sqcart`
    (they said `sqcart3`); the build target stays `sqcart3`, beside the
-   deprecated 2.0 tool. Then its first release tag, `v3.0.0`, for the
-   format it writes, so the recipe takes a release, as sqedit's does.
+   deprecated 2.0 tool (sqcart PR 25). Then its first release tag,
+   `v3.0.0`, for the format it writes, so the recipe takes a release, as
+   sqedit's does. GitHub refuses that tag from here, so until it is pushed
+   from the phone the recipe takes the commit (64143dc) as 3.0.0.
 2. **The sqcart package** (`packages/sqcart/recipe.sh`): GitHub's archive of
-   that tag, built as sqedit is (sqmake, clang 23, the sysroot and runtimes
+   that commit, built as sqedit is (sqmake, clang 23, the sysroot and runtimes
    packages), with `v3/build.lua`. Not in the APK.
    - `share/sqcart/sqcart`: the program.
    - `bin/sqcart`: a link to `../share/sqcart/sqcart`.
