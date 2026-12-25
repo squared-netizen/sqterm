@@ -29,7 +29,10 @@ code.
   kind of entry, and how `pkg list`, `pkg search` and `pkg info` show it.
 - What `pkg remove clang-all` does: remove every member no other installed
   package needs, or refuse.
-- The members of `clang-all` and `squared-sdk`.
+- The members of `clang-all` and `squared-sdk`. Known so far for
+  `squared-sdk`: sqcart, its own package since 2026-12-24
+  (`sqcart-package.md`), with sqmake, sqedit, sqdrive, sqgui, squared and
+  squared-pg.
 
 `pkg` lives in `sq_app/pkg/pkg.cpp` here; sqIDE carries the same file, so
 the change lands in both.
