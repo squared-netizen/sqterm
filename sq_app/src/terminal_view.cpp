@@ -454,7 +454,7 @@ void TerminalView::paint(sq::gui::Painter& painter, const sq::gui::Skin& /*skin*
                           .cursor = cursor_color()};
     // 1 to 3: the cells (cell_painter.cpp), the selection over their
     // backgrounds and under their glyphs.
-    paint_cells(painter, glyphs_, rows_of(view, rows, columns), place, cursor, [&] {
+    auto selection = [&] {
         if (!selecting_) {
             return;
         }
@@ -476,7 +476,11 @@ void TerminalView::paint(sq::gui::Painter& painter, const sq::gui::Skin& /*skin*
                  static_cast<float>(to - from + 1) * cell_w_, cell_h_},
                 selection_color());
         }
-    });
+    };
+    paint_cells(
+        painter, glyphs_, rows_of(view, rows, columns), place, cursor,
+        [](void* context) noexcept { (*static_cast<decltype(selection)*>(context))(); },
+        &selection);
 
     // 4. The handles and the bar, over everything; the drawer over those.
     paint_selection(painter, x0, y0);

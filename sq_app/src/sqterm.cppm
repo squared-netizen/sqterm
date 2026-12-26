@@ -372,12 +372,18 @@ struct CellPlace {
 /// frame is painted (act), again once if the atlas started over.
 void prepare_cells(Glyphs& glyphs, const CellRows& rows);
 
+/// Painted over the backgrounds and under the glyphs (a selection): a
+/// function and its context, 16 bytes, never allocated, as squared's
+/// sq::code::CellsBetween (a std::function here cost a 64-byte allocation a
+/// frame).
+using CellsBetween = void (*)(void* context) noexcept;
+
 /// The cells painted: backgrounds a run at a time, then `between` (a
 /// selection, over the backgrounds and under the glyphs), then the glyphs,
 /// then underlines and lines through, then a bar cursor.
 void paint_cells(sq::gui::Painter& painter, Glyphs& glyphs, const CellRows& rows,
                  const CellPlace& place, const CellCursor& cursor,
-                 const std::function<void()>& between = {});
+                 CellsBetween between = nullptr, void* between_context = nullptr);
 
 /// The terminal widget: the newest screen, drawn; what is typed, sent.
 /// Touch for a full-screen program (program_pane.cpp): while one runs on the
