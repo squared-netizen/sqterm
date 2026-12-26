@@ -16,18 +16,16 @@
 # (bionic) and the runtimes package (libc++ 23 and its std.cppm), with
 # sqcart's own v3/build.lua and sqmake (packages/sqmake.sh). zstd, yyjson,
 # Monocypher and squared's sq.data and sq.errors are vendored in its
-# repository. GitHub's archive of a commit, checked by its sha256: sqcart
-# has no release tag yet (this proxy refuses ours), so 3.0.0 is the commit
-# that makes sqcart say sqcart (sqcart PR 25); once v3.0.0 is tagged there,
-# its archive takes this one's place, as sqedit's tag does.
+# repository. GitHub's archive of its tag, checked by its sha256 (v3.0.0,
+# sqcart's first release tag: the commit that makes it say sqcart, sqcart
+# PR 25).
 
 version=3.0.0
 license=MIT
-commit=64143dc48c57eea9910636cbdd8399f1abca3b39
 file=sqcart-$version.tar.gz
-url=https://github.com/squared-netizen/sqcart/archive/$commit.tar.gz
-sha256=c0349bb382db44fd8d2d37f185679afa3493b8d801260b4783d0c5a529dc6683
-top=sqcart-$commit
+url=https://github.com/squared-netizen/sqcart/archive/refs/tags/v$version.tar.gz
+sha256=2c50844aab87318abdfbd6a2302179c48194361c9d980a3fab6eee0c18e4c182
+top=sqcart-$version
 # "SUB URL SHA256": sqmake, for the build machine (its tools/bootstrap.sh).
 extra="
 sqmake https://github.com/squared-netizen/sqmake/archive/refs/tags/v0.13.3.tar.gz 5dca3f88e79d023f65782fc14f548a636c34daabd3e53331d91ec8b96d6befd9

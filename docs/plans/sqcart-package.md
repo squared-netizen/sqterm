@@ -1,6 +1,6 @@
 # Plan: sqcart as its own package
 
-Status: **building, 2026-12-24.** Asked by Jesse on 2026-12-24.
+Status: **published, 2026-12-25** (steps 1 to 3 and 5; step 4 later). Asked by Jesse on 2026-12-24.
 
 ## Jesse's words
 
@@ -69,10 +69,10 @@ it there from the first start; a `sqcart --version`.
    (they said `sqcart3`); the build target stays `sqcart3`, beside the
    deprecated 2.0 tool (sqcart PR 25). Then its first release tag,
    `v3.0.0`, for the format it writes, so the recipe takes a release, as
-   sqedit's does. GitHub refuses that tag from here, so until it is pushed
-   from the phone the recipe takes the commit (64143dc) as 3.0.0.
+   sqedit's does. GitHub refused that tag from here; Jesse pushed it from
+   his phone on 2026-12-26 (the recipe took the commit, 64143dc, until then).
 2. **The sqcart package** (`packages/sqcart/recipe.sh`): GitHub's archive of
-   that commit, built as sqedit is (sqmake, clang 23, the sysroot and runtimes
+   that tag, built as sqedit is (sqmake, clang 23, the sysroot and runtimes
    packages), with `v3/build.lua`. Not in the APK.
    - `share/sqcart/sqcart`: the program.
    - `bin/sqcart`: a link to `../share/sqcart/sqcart`.
