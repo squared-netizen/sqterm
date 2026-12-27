@@ -149,6 +149,7 @@ if tui_dir then squared.tui = squared.add_module("tui", tui_dir, {"term", "keys"
 
 local tests = {
   {"errors", "errors_test", {"errors"}},
+  {"function", "function_ref_test", {"function"}},
   {"text", "pattern_test", {"text"}},
   {"text", "change_test", {"text"}},
   {"tool", "call_test", {"tool"}},
@@ -217,6 +218,7 @@ local tests = {
   {"gui", "tabbed_pane_test", {"gui"}},
   {"gui", "redraw_test", {"gui"}},
   {"gui", "card_test", {"gui"}},
+  {"gui", "button_test", {"gui"}},
   {"gui", "tree_test", {"gui"}},
   {"gui", "context_menu_test", {"gui"}},
   {"gui", "sheet_test", {"gui"}},
@@ -249,6 +251,7 @@ local tests = {
 
   {"console", "scrollback_test", {"console"}},
   {"console", "console_test", {"console"}},
+  {"console", "bridge_client_test", {"console"}},
   {"console", "layout_test", {"console"}},
   {"console", "dump_test", {"console"}},
   {"console", "renderer_test", {"console"}},
@@ -263,7 +266,7 @@ local tests = {
   {"nvim", "nvim_keys_test", {"nvim", "keys"}},
   {"nvim", "nvim_help_test", {"nvim"}},
   {"code", "code_test", {"code", "gui", "font", "files", "term", "data", "nvim", "keys"}},
-  {"code", "cell_view_test", {"code", "gui", "font", "files", "term", "data", "nvim", "keys"}},
+  {"code", "cell_view_test", {"code", "gui", "font", "files", "term", "data", "nvim", "keys", "dev"}},
   {"code", "nvim_mode_test", {"code", "gui", "font", "graphics", "files", "term", "data", "nvim", "keys"}},
   {"code", "dap_test", {"code", "gui", "font", "files", "term", "data", "nvim", "keys"}, needs = {dap_debuggee},
    flags = {"-DDAP_DEBUGGEE=\"" .. here .. "/" .. dap_debuggee .. "\""}},

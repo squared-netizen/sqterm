@@ -90,7 +90,7 @@ void prepare_cells(Glyphs& glyphs, const CellRows& rows) {
 
 void paint_cells(sq::gui::Painter& painter, Glyphs& glyphs, const CellRows& rows,
                  const CellPlace& place, const CellCursor& cursor,
-                 CellsBetween between, void* between_context) {
+                 sq::FunctionRef<void() noexcept> between) {
     if (rows.row == nullptr || place.cell_width <= 0.0F || place.cell_height <= 0.0F) {
         return;
     }
@@ -134,8 +134,8 @@ void paint_cells(sq::gui::Painter& painter, Glyphs& glyphs, const CellRows& rows
         }
     }
 
-    if (between != nullptr) {
-        between(between_context);
+    if (between) {
+        between();
     }
 
     // 2. Glyphs, from the atlas.
