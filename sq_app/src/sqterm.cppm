@@ -117,14 +117,14 @@ struct Theme {
 /// A button in the terminal's drawer, after Keyboard: an app's own (sqIDE's
 /// Workspaces, Settings). Its tap runs on the UI thread, with the Stage.
 struct DrawerButton {
-    std::string label;
+    std::string label{};
     void (*tap)(sq::Stage& stage) = nullptr;
 };
 /// A button in the right drawer of an app's sessions: what it says, and
 /// what a tap types into the session (sqIDE's Code: nvim's `:SqAction`).
 struct SessionAction {
-    std::string label;
-    std::string input;
+    std::string label{};
+    std::string input{};
 };
 /// What the drawer shows: its title, and the app's buttons after Keyboard.
 /// sqterm's: "sqterm", and Settings. Set in squared_main, before the widget
@@ -145,9 +145,9 @@ struct SessionAction {
 /// the GUI editor there). None: sqterm's, which asks nothing of them.
 struct Drawer {
     std::string title = "sqterm";
-    std::vector<DrawerButton> buttons;
-    std::string actions_for;
-    std::vector<SessionAction> actions;
+    std::vector<DrawerButton> buttons{};
+    std::string actions_for{};
+    std::vector<SessionAction> actions{};
     std::unique_ptr<sq::gui::Widget> (*panel)(sq::Stage& stage, sq::gui::Drawer& drawer) = nullptr;
     void (*message)(sq::Stage& stage, std::string_view session, std::string_view text) = nullptr;
 };
