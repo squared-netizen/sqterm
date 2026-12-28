@@ -200,6 +200,14 @@ struct PluginName final
          * prefix. Empty when it loads none.
          */
         std::string library;
+        /**
+         * @brief The package of the game library it runs in the app's play
+         * window (sq.plugin's `Play`: sqgame's engine, for test play), not
+         * in the app: its manifest's `consumers.squared.plugin.play`, a
+         * package name, installed as `lib/sqplugin/lib<package>.so` as a
+         * library is. Empty when it runs none.
+         */
+        std::string play;
 };
 
 /**
@@ -215,9 +223,9 @@ struct RemovedPlugin final
          * remove (Packages); empty when it named none, or when a kept plugin
          * still names the same package.
          */
-        std::string library;
+        std::string library{};
         /** @brief What it declared: its commands, so the app drops their pins. */
-        data::JsonValue declares;
+        data::JsonValue declares{};
 };
 
 /**
@@ -238,8 +246,8 @@ struct FileKindOwner final
  */
 struct SettingSection final
 {
-        std::string_view title;
-        std::span<const SettingEntry> entries;
+        std::string_view title{};
+        std::span<const SettingEntry> entries{};
         std::string_view plugin{};
 
         /** @brief Whether `key` is this section's to keep: under its plugin's prefix, or under none. */
@@ -429,6 +437,15 @@ class Settings final
         void apply() noexcept;
 
         /**
+         * @brief The screen's custom node (`settings_view`) registered on the
+         * Stage again: the App clears the Stage's custom types when an
+         * activity ends, and a Settings kept for the process (start_settings)
+         * outlives that. Call it at each start (start_settings does); a
+         * second call while it is there does nothing.
+         */
+        void register_view() noexcept;
+
+        /**
          * @brief The look an app has before the person chooses one (sqIDE's
          * is Motif light): a built-in look's id; false, and unchanged
          * (`look.dark`), when there is none by that id. Before `apply`.
@@ -584,6 +601,24 @@ class Settings final
         void set_transfer( Transfer export_to, Transfer import_from,
                            void *context = nullptr ) noexcept;
 
+        /**
+         * @brief Buttons the screen shows first, under Back, for the place it
+         * is opened from: `SettingType::action` entries (others are not
+         * shown), kept by the app, which outlive the screen. A game sets its
+         * Quit to title before it pushes the screen from play, and clears
+         * them (an empty span) when it leaves play.
+         */
+        void set_actions( std::span<const SettingEntry> actions ) noexcept;
+        [[nodiscard]] std::span<const SettingEntry> actions() const noexcept { return actions_; }
+
+        /**
+         * @brief The app's sections before squared's Look, Zoom and Input
+         * (Jesse, 2026-12-24: "when one goes to settings in the game it should
+         * go first to the apps settings"); after them at first.
+         */
+        void set_app_first( bool first ) noexcept;
+        [[nodiscard]] bool app_first() const noexcept { return app_first_; }
+
         /** @brief The name Export... starts with in `folder`: the day's, the first not there. */
         [[nodiscard]] std::string export_name( std::string_view folder ) const;
 
@@ -620,6 +655,8 @@ class Settings final
         StandardSettings standard_;
         std::array<SettingSection, max_sections> sections_{};
         std::size_t count_ = 0;
+        std::span<const SettingEntry> actions_;
+        bool app_first_ = false;
         Transfer export_to_ = nullptr;
         Transfer import_from_ = nullptr;
         PluginsChanged plugins_changed_ = nullptr;

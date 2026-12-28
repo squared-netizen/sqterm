@@ -13,13 +13,13 @@ struct BridgeConfig
         /// The port on 127.0.0.1, reachable only from this device. 0 picks a free one.
         std::uint16_t port{ 0 };
         /// 16 to 64 letters and digits; a client that does not send it is closed.
-        std::string_view secret;
+        std::string_view secret{};
         /// Send one UDP datagram to the same port number at open, so a client
         /// waiting for the app (Termux's `sqconsole`) knows to connect.
         bool announce{ true };
         /// Where a file the client pushes is written (copied, at most 255
         /// bytes); empty refuses pushes.
-        std::string_view push_directory;
+        std::string_view push_directory{};
 };
 
 /** @brief What open() did. */

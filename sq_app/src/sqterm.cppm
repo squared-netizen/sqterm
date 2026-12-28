@@ -24,6 +24,7 @@ export import sq.graphics;
 export import sq.term;
 export import sq.preferences;
 export import sq.settings;
+import sq.function;
 import std;
 
 export namespace sqterm {
@@ -372,18 +373,14 @@ struct CellPlace {
 /// frame is painted (act), again once if the atlas started over.
 void prepare_cells(Glyphs& glyphs, const CellRows& rows);
 
-/// Painted over the backgrounds and under the glyphs (a selection): a
-/// function and its context, 16 bytes, never allocated, as squared's
-/// sq::code::CellsBetween (a std::function here cost a 64-byte allocation a
-/// frame).
-using CellsBetween = void (*)(void* context) noexcept;
-
 /// The cells painted: backgrounds a run at a time, then `between` (a
 /// selection, over the backgrounds and under the glyphs), then the glyphs,
-/// then underlines and lines through, then a bar cursor.
+/// then underlines and lines through, then a bar cursor. `between` is an
+/// sq::FunctionRef, which never allocates: a std::function here cost 64
+/// bytes a frame.
 void paint_cells(sq::gui::Painter& painter, Glyphs& glyphs, const CellRows& rows,
                  const CellPlace& place, const CellCursor& cursor,
-                 CellsBetween between = nullptr, void* between_context = nullptr);
+                 sq::FunctionRef<void() noexcept> between = {});
 
 /// The terminal widget: the newest screen, drawn; what is typed, sent.
 /// Touch for a full-screen program (program_pane.cpp): while one runs on the

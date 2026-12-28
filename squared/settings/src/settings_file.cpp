@@ -168,10 +168,21 @@ Settings *start_settings( Stage &stage, std::string_view app_id, const SettingsS
     static std::optional<preferences::Preferences> kept;
     static std::optional<Settings> settings;
     static std::optional<SettingsFile> file;
+    files::FileSystem *files = stage.files();
     if( settings ) {
+        // A later activity in the same process (Android ends one and starts
+        // another, the process kept): its file system, not the one the
+        // preferences were opened with, which went with the old activity
+        // (sqIDE crashed reading through it, Dec 2026).
+        if( files != nullptr && kept ) {
+            kept->use_files( *files );
+        }
+        // The Stage's custom types went with the old activity (App::shut_down
+        // clears them): without its node the Settings screen showed "no custom
+        // type settings_view".
+        settings->register_view();
         return &*settings;
     }
-    files::FileSystem *files = stage.files();
     if( files == nullptr ) {
         return nullptr;
     }
