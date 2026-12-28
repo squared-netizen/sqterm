@@ -36,6 +36,14 @@
       ]
     },
     {
+      "name": "sq.version",
+      "summary": "which build this is: the app's and squared's versions, stage and commits as the build stamped them, and the library's build id",
+      "kinds": [
+        "terminal",
+        "screen"
+      ]
+    },
+    {
       "name": "sq.errors",
       "summary": "what went wrong, said the same way in every module; the guard on mapped files",
       "kinds": [
@@ -197,6 +205,13 @@
     {
       "name": "sq.dialogs",
       "summary": "dialogs over an app's screen: the file dialog",
+      "kinds": [
+        "screen"
+      ]
+    },
+    {
+      "name": "sq.walk",
+      "summary": "a screen walk for an app's tests: every screen and pane, over a second launch",
       "kinds": [
         "screen"
       ]

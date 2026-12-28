@@ -239,6 +239,37 @@ int main()
         CHECK( door.height_for_width( painter, skin, 200.0F ) == text + 10.0F );
     }
 
+    // Actions only, no tap of its own (sqIDE's Home cards): its body is not
+    // pressed and leaves the press to what holds it; its buttons still work.
+    {
+        Card build( "Build" );
+        build.set_actions( { "Build debug", "Build release" } );
+        std::size_t picked = 99;
+        build.set_on_action(
+            []( void *c, std::size_t i ) noexcept { *static_cast<std::size_t *>( c ) = i; },
+            &picked );
+        const float tall = build.height_for_width( painter, skin, 400.0F );
+        build.set_bounds( 0.0F, 0.0F, 400.0F, tall );
+        build.validate_layout( painter, skin );
+        build.paint( painter, skin, 0.0F, 0.0F );
+        CHECK( !build.pointer_event( at( PointerAction::down, 20.0F, 15.0F ) ) );
+        CHECK( !build.pressed() );
+        static_cast<void>( build.pointer_event( at( PointerAction::up, 20.0F, 15.0F ) ) );
+        const Rectangle release = build.action_bounds( 1 );
+        CHECK(
+            build.pointer_event( at( PointerAction::down, release.x + 5.0F, release.y + 5.0F ) ) );
+        CHECK( build.pointer_event( at( PointerAction::up, release.x + 5.0F, release.y + 5.0F ) ) );
+        CHECK( picked == 1 );
+        // Each action's button style (sqIDE's build line: errors red,
+        // warnings orange); none given is the default.
+        build.set_actions( { "2 errors", "5 warnings", "Output" } );
+        build.set_action_styles( { "danger", "warning" } );
+        CHECK( build.action_styles().size() == 2 && build.action_styles()[1] == "warning" );
+        build.validate_layout( painter, skin );
+        build.paint( painter, skin, 0.0F, 0.0F );
+        CHECK( build.action_bounds( 2 ).width > 0.0F );
+    }
+
     std::printf( "card_test: all passed  sizeof(Card)=%zu\n", sizeof( Card ) );
     return 0;
 }
