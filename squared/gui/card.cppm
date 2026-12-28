@@ -31,7 +31,9 @@ class FontResource;
  * button, so they read as buttons on the card and not as the card. A tap
  * on one calls `set_on_action`'s function with its place; a tap anywhere
  * else on the card is the card's own. A file manager's card shows Open and
- * Share there, a game's look list a door's Open and Peek.
+ * Share there, a game's look list a door's Open and Peek. A card with no
+ * tap of its own (no callback), only actions, is never drawn pressed, and
+ * a press on its body is left to what holds it (a pane that scrolls).
  */
 class Card final : public Widget
 {
@@ -70,6 +72,17 @@ class Card final : public Widget
         {
             action_ = action;
             action_context_ = context;
+        }
+        /**
+         * @brief Each action's button style, by the skin's names ("danger",
+         * "warning", "accent"), in the order of `set_actions`; an
+         * action with none, or an empty name, is "default". A build's count
+         * of errors drawn red and of warnings orange (sqIDE's Home).
+         */
+        void set_action_styles( std::vector<std::string> styles );
+        [[nodiscard]] const std::vector<std::string> &action_styles() const noexcept
+        {
+            return action_styles_;
         }
         /** @brief Where action `index`'s button is, in the card's own units (empty before a paint). */
         [[nodiscard]] Rectangle action_bounds( std::size_t index ) const noexcept;
@@ -115,6 +128,7 @@ class Card final : public Widget
         mutable float wrapped_inner_ = -1.0F;
         mutable const FontResource *wrapped_font_ = nullptr;
         std::vector<std::string> actions_;
+        std::vector<std::string> action_styles_;
         Action action_ = nullptr;
         void *action_context_ = nullptr;
         /// Each action's button, in the card's units, from the last layout of them.
