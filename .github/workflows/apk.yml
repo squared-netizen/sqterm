@@ -27,6 +27,8 @@ on:
       - build.lua
       - sq/**
       - .github/workflows/apk.yml
+      - tools/vendor_framework.sh
+      - SQUARED_REV
   pull_request:
     paths:  # the same list as push
       - sq_app/**
@@ -40,6 +42,8 @@ on:
       - build.lua
       - sq/**
       - .github/workflows/apk.yml
+      - tools/vendor_framework.sh
+      - SQUARED_REV
   workflow_dispatch:
     inputs:
       release:
@@ -58,6 +62,14 @@ jobs:
       GH_TOKEN: ${{ github.token }}
     steps:
       - uses: actions/checkout@v6
+
+      # The vendored squared is a commit's, whole: a fix made here alone would
+      # be lost at the next vendoring. Behind squared's main, it says so.
+      - name: squared/ is the squared SQUARED_REV names
+        run: |
+          set -euo pipefail
+          git clone --quiet --filter=blob:none --no-checkout https://github.com/squared-netizen/squared "$RUNNER_TEMP/squared"
+          bash tools/vendor_framework.sh --check --package "$RUNNER_TEMP/squared"
 
       - name: clang 23
         run: |
