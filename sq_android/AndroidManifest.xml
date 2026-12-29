@@ -50,10 +50,15 @@
 
     <!-- sqterm-install and sqterm-uninstall (docs/install-api.md): installing
          and removing apps through PackageInstaller, which Android confirms
-         with the person each time. The first install sends them to Settings,
-         "Install unknown apps", to allow sqterm once. -->
+         with the person each time but an update (below). The first install
+         sends them to Settings, "Install unknown apps", to allow sqterm
+         once. -->
     <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
     <uses-permission android:name="android.permission.REQUEST_DELETE_PACKAGES" />
+    <!-- Android 12 and later: an update of an app sqterm installed before goes
+         in with no prompt, when that app targets a recent enough API
+         (squared's docs/developer/android.md). -->
+    <uses-permission android:name="android.permission.UPDATE_PACKAGES_WITHOUT_USER_ACTION" />
 
     <application
         android:label="@string/app_name"
