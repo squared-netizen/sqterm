@@ -135,6 +135,13 @@ local sizes = exe{name = "measure_sizes", srcs = {root .. "/tools/sizes/measure_
 action{name = "sizes", needs = {sizes}, desc = "the core types' sizes (docs/developer/memory-profile.md)",
        cmd = {sizes}}
 
+-- sq::Arena against new and std::pmr, on this machine: `sqmake arena-bench`
+-- (docs/design/research/frame-memory.md, Measured).
+local arena_bench = exe{name = "arena_bench", srcs = {root .. "/tools/bench/arena_bench.cpp"},
+                        deps = {squared.memory}, flags = {warn, "-O2"}, default = false}
+action{name = "arena-bench", needs = {arena_bench}, desc = "sq::Arena against new and std::pmr",
+       cmd = {arena_bench}}
+
 -- Every test: {module, name, deps (squared's libraries by name), and what
 -- else it compiles (its stubs, a source the host's library leaves out) or
 -- says}. The source is <module>/test/<name>.cpp unless `src` says.
@@ -153,6 +160,8 @@ local version_stamp = include("build/version.lua")
 local tests = {
   {"errors", "errors_test", {"errors"}},
   {"function", "function_ref_test", {"function"}},
+  {"memory", "arena_test", {"memory"}},
+  {"memory", "scratch_test", {"memory"}},
   {"version", "version_test", {"version"}, link = version_stamp.link},
   {"version", "version_stamped_test", {"version"}, link = version_stamp.link,
    srcs = {version_stamp.source(toolchain.build .. "/version/test_stamp.cpp", {
@@ -162,6 +171,7 @@ local tests = {
   {"text", "pattern_test", {"text"}},
   {"text", "change_test", {"text"}},
   {"text", "search_test", {"text"}},
+  {"text", "query_test", {"text"}},
   {"tool", "call_test", {"tool"}},
   {"declare", "declarations_test", {"declare"}},
   {"plugin", "loader_test", {"plugin"}, link = version_stamp.link,
@@ -211,6 +221,7 @@ local tests = {
   {"settings", "settings_test", {"settings"}},
 
   {"dialogs", "file_dialog_test", {"dialogs"}},
+  {"dialogs", "files_view_test", {"dialogs"}},
   {"walk", "walk_test", {"walk"}},
 
   {"stage", "stage_test", {"stage"}, flags = {"-DSTAGE_SKIN_DIR=" .. quoted("stage/skin/default/skin")}},
@@ -237,8 +248,10 @@ local tests = {
   {"gui", "context_menu_test", {"gui"}},
   {"gui", "sheet_test", {"gui"}},
   {"gui", "text_field_test", {"gui"}},
+  {"gui", "search_bar_test", {"gui"}},
   {"gui", "layout_class_test", {"gui"}},
   {"gui", "drawer_test", {"gui"}},
+  {"gui", "stack_test", {"gui"}},
   {"gui", "text_area_test", {"gui"}},
   {"gui", "flow_test", {"gui"}},
   {"gui", "label_test", {"gui"}},

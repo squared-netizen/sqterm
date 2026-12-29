@@ -1,5 +1,6 @@
 module sq.gui;
 
+import sq.memory;
 import std;
 
 namespace sq::gui
@@ -7,15 +8,29 @@ namespace sq::gui
 
 using namespace detail;
 
-std::vector<std::string> wrap_text( Painter &painter, std::string_view text, float width,
-                                    const FontResource *font )
+namespace
 {
-    std::vector<std::string> lines;
+
+/**
+ * @brief Each line `text` wraps to, in order, given to `take` as a view that
+ * lasts until the next: the one walk wrap_text and wrapped_line_count share.
+ * A line is built in the frame's scratch, in one buffer as long as the text
+ * (a line, its words one space apart, is never longer than its paragraph),
+ * taken back when the walk ends: wrapping allocates nothing.
+ */
+template<typename Take>
+void each_wrapped_line( Painter &painter, std::string_view text, float width,
+                        const FontResource *font, Take take )
+{
+    Arena &arena = scratch();
+    const Arena::Scope working = arena.scope();
+    const std::span<char> buffer = arena.push<char>( text.size() + 1 );
+    bool any = false;
     // Paragraph by paragraph (a newline starts one), word by word.
-    for( std::string_view rest = text; !rest.empty() || lines.empty(); ) {
+    for( std::string_view rest = text; !rest.empty() || !any; ) {
         const std::size_t end = std::min( rest.find( '\n' ), rest.size() );
         const std::string_view paragraph = rest.substr( 0, end );
-        std::string line;
+        std::size_t length = 0; // the line so far: buffer[0, length)
         std::size_t at = 0;
         while( at < paragraph.size() ) {
             const std::size_t start = paragraph.find_first_not_of( ' ', at );
@@ -24,23 +39,52 @@ std::vector<std::string> wrap_text( Painter &painter, std::string_view text, flo
             }
             const std::size_t stop = std::min( paragraph.find( ' ', start ), paragraph.size() );
             const std::string_view word = paragraph.substr( start, stop - start );
-            std::string longer =
-                line.empty() ? std::string( word ) : line + " " + std::string( word );
-            if( !line.empty() && painter.measure_text( longer, font ).width > width ) {
-                lines.push_back( std::move( line ) );
-                line = std::string( word );
+            // The line with the word after it, written past the line's end.
+            std::size_t longer = length;
+            if( longer > 0 ) {
+                buffer[longer++] = ' ';
+            }
+            std::ranges::copy( word, buffer.begin() + static_cast<std::ptrdiff_t>( longer ) );
+            longer += word.size();
+            if( length > 0 &&
+                painter.measure_text( std::string_view( buffer.data(), longer ), font ).width >
+                    width ) {
+                take( std::string_view( buffer.data(), length ) );
+                any = true;
+                std::ranges::copy( word, buffer.begin() );
+                length = word.size();
             } else {
-                line = std::move( longer );
+                length = longer;
             }
             at = stop;
         }
-        lines.push_back( std::move( line ) );
+        take( std::string_view( buffer.data(), length ) );
+        any = true;
         if( end >= rest.size() ) {
             break;
         }
         rest.remove_prefix( end + 1 );
     }
+}
+
+} // namespace
+
+std::vector<std::string> wrap_text( Painter &painter, std::string_view text, float width,
+                                    const FontResource *font )
+{
+    std::vector<std::string> lines;
+    each_wrapped_line( painter, text, width, font,
+                       [&lines]( std::string_view part ) { lines.emplace_back( part ); } );
     return lines;
+}
+
+std::size_t wrapped_line_count( Painter &painter, std::string_view text, float width,
+                                const FontResource *font )
+{
+    std::size_t count = 0;
+    each_wrapped_line( painter, text, width, font,
+                       [&count]( std::string_view /*part*/ ) noexcept { ++count; } );
+    return count;
 }
 
 namespace

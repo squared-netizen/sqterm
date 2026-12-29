@@ -4,6 +4,7 @@
 #include <stdio.h>
 
 import sq.app;
+import sq.dev;
 import sq.gui;
 
 import std;
@@ -88,6 +89,21 @@ int main()
     const float wrapped = card.height_for_width( painter, skin, 120.0F );
     CHECK( wrapped == one.height + 20.0F );
     CHECK( card.preferred_size( painter, skin ).height == one.height );
+    // Measured again, at its preferred and at other widths, as a layout
+    // tries them each turn: nothing allocated (sqIDE's Home cards made a
+    // string a line each time, about 1,600 allocations a layout).
+    {
+        static_cast<void>( card.height_for_width( painter, skin, 300.0F ) );
+        // Counted by sq.dev, which gui links (a test's own operator new
+        // would clash with its replacement in a debug build).
+        sq::dev::frame_begin();
+        static_cast<void>( card.preferred_size( painter, skin ) );
+        static_cast<void>( card.minimum_size( painter, skin ) );
+        CHECK( card.height_for_width( painter, skin, 120.0F ) == wrapped );
+        static_cast<void>( card.height_for_width( painter, skin, 300.0F ) );
+        static_cast<void>( card.height_for_width( painter, skin, 80.0F ) );
+        CHECK( sq::dev::frame_end().count == 0 );
+    }
     card.set_bounds( 0.0F, 0.0F, 120.0F, wrapped );
     card.validate_layout( painter, skin );
     card.act( 0.0 );

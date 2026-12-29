@@ -10,6 +10,7 @@ import sq.files;
 import sq.font;
 import sq.graphics;
 import sq.gui;
+import sq.memory;
 import sq.messaging;
 import std;
 
@@ -2066,9 +2067,9 @@ void Stage::lay_out() noexcept
 void Stage::low_memory() noexcept
 {
     // Screens beneath the top hold no widgets: nothing of theirs to let go.
-    // The working sizes every table's layout keeps warm are made again by the
-    // next layout.
-    gui::Table::release_kept();
+    // The frame's scratch (the widgets' working sizes) gives its pages back
+    // at the next frame.
+    trim_scratch();
 }
 
 void Stage::keep_shown() noexcept
@@ -2357,8 +2358,11 @@ void Stage::describe( app::Report out ) noexcept
         line.number( static_cast<std::int64_t>( bindings() ) );
         line.text( " values, " );
         line.number( static_cast<std::int64_t>( lists() ) );
-        line.text( " lists; table sizes kept: " );
-        line.number( static_cast<std::int64_t>( gui::Table::kept_count() ) );
+        line.text( " lists; frame scratch: " );
+        line.number( static_cast<std::int64_t>( scratch().peak() / 1024 ) );
+        line.text( " KB used at most this frame, " );
+        line.number( static_cast<std::int64_t>( scratch().committed() / 1024 ) );
+        line.text( " KB held" );
     } );
 }
 
@@ -3375,6 +3379,11 @@ void Stage::set_icons( IconSource source, void *context ) noexcept
 {
     icon_source_ = source;
     icon_context_ = context;
+}
+
+gui::DrawablePtr Stage::icon_named( std::string_view name ) const
+{
+    return icon_source_ != nullptr ? icon_source_( icon_context_, name ) : nullptr;
 }
 
 gui::DrawablePtr Stage::icon( void *context, std::string_view name )
