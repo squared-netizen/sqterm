@@ -273,6 +273,14 @@ void apply_tokens( Skin &skin, const Tokens &t, const TokenRegions &regions )
     label.text = t.text;
     label.muted_text = t.muted_text;
     skin.add_label_style( "default", label );
+    // Words that warn: a game's pool at a third ("Red for danger", Jesse,
+    // 2026-12-23), a count of warnings.
+    LabelStyle danger_label = label;
+    danger_label.text = t.danger;
+    skin.add_label_style( "danger", danger_label );
+    LabelStyle warning_label = label;
+    warning_label.text = t.warning;
+    skin.add_label_style( "warning", warning_label );
 
     const ButtonStyle given_button = skin.button_style( "default" );
     const auto button = [&]( graphics::Color normal, graphics::Color down, graphics::Color text ) {
@@ -420,6 +428,11 @@ void apply_tokens( Skin &skin, const Tokens &t, const TokenRegions &regions )
     card.text = t.muted_text;
     card.padding = t.padding;
     skin.add_card_style( "default", card );
+    // Chosen (a file widget's card): edged in the accent, and never by its
+    // colour alone: a chosen card also shows more lines (its path, its type).
+    CardStyle chosen = card;
+    chosen.normal = boxed( t.raised, t.accent );
+    skin.add_card_style( "chosen", chosen );
 
     // Code: on a field's ground, the gutter the screen's, the current line a faint
     // band of the text's colour, the guides fainter still.
