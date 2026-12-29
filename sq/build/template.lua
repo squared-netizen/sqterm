@@ -240,10 +240,15 @@ local so = shlib{
 
 -- The APK's copy is stripped (--strip-unneeded keeps the dynamic symbols the
 -- loader and dladdr() read); build/libNAME.so keeps its symbols for addr2line.
--- llvm-objcopy, which sqterm's llvm package has (llvm-strip it may not).
+-- A debug build's copy keeps its function table (.symtab; --strip-debug
+-- drops only debug information), so the Console's allocation lines name
+-- functions on the phone (sq.dev reads the table from the APK); a release
+-- build's has none. llvm-objcopy, which sqterm's llvm package has (llvm-strip
+-- it may not).
+local strip = mode.debug and "--strip-debug" or "--strip-unneeded"
 local stripped = toolchain.build .. "/apk/" .. name .. "/lib" .. name .. ".so"
 target{out = stripped, ins = {so}, desc = "strip lib" .. name .. ".so", cmds = {
-  {t.llvm_bin .. "/llvm-objcopy", "--strip-unneeded", so, stripped},
+  {t.llvm_bin .. "/llvm-objcopy", strip, so, stripped},
 }}
 
 -- The manifest: as written, or with the background service added
