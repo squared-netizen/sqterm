@@ -223,13 +223,8 @@ module("graphics", {"dev", "errors", "math", "files", stb}, glob(root .. "/graph
 if graphics == "gles" then module("gles", {"graphics"}) end
 module("keys", {})
 module("app", {"keys", "graphics", "files", "assets"})
-<<<<<<< HEAD
 module("messaging", {"time", "memory"})
 module("gui", {"app", "graphics", "math", "data", "dev", "files", "messaging", "text", "memory"})
-=======
-module("messaging", {"time"})
-module("gui", {"app", "graphics", "math", "data", "dev", "files", "messaging", "text"})
->>>>>>> origin/main
 module("console", {"app", "dev", "graphics", "messaging", "time", "version"},
        glob(root .. "/console/src/" .. (graphics == "gles" and "gles" or "null") .. "/*.cpp"))
 module("term", {"errors", "keys"})
