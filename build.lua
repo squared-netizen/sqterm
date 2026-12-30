@@ -16,15 +16,17 @@ app = {
   name = "sqterm",
   package = "dev.squared.sqterm",
   background = true,
+  -- The tool API the sqterm-* commands ask Android through (docs/install-api.md).
+  tool_api = "sqterm",
+  assets = "sq_android/assets",
   -- pkg's, built by packages/pkg/recipe.sh with sqcart's reader; the app
   -- does not call it.
   exclude = {"sq_app/src/unpack_cartridge.cpp"},
   -- zstd, for the packages (12.5): squared's (squared.zstd, which sq.data
   -- links), the one copy the app has.
   flags = {"-Isquared/third_party/zstd"},
-  -- The Settings screen (sq_app/src/settings.cpp), and sq.android (the tool
-  -- API the sqterm-* commands ask Android through; docs/install-api.md).
-  libraries = {"settings", "android"},
+  -- The Settings screen (sq_app/src/settings.cpp).
+  libraries = {"settings"},
 }
 local built = include("sq/build/template.lua")
 
