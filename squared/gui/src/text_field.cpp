@@ -114,8 +114,8 @@ bool TextField::paste()
     }
     std::string pasted( board->text( {} ), '\0' );
     pasted.resize( board->text( pasted ) );
-    if( pasted_ != nullptr ) {
-        pasted_( pasted_context_, *this, pasted ); // another's text: the owner puts it in
+    if( pasted_ ) {
+        pasted_( *this, pasted ); // another's text: the owner puts it in
         return !pasted.empty();
     }
     if( read_only_ ) {
@@ -266,7 +266,9 @@ void TextField::layout( Painter &painter, const Skin &skin )
                 painter.measure_text( "M", skin.text_field_style( style_ ).font.get() ).height ) *
                   0.5F );
     // A tap outside the selection is the caret, where it landed: placed there already.
-    static_cast<void>( selection_.layout( painter, skin ) );
+    if( selection_.layout( painter, skin ) && std::exchange( fresh_, false ) && !edited_ ) {
+        select_all(); // the tap that gave it the focus (set_select_on_focus)
+    }
 }
 
 TextPosition TextField::selection_place( Painter &painter, const Skin &skin, float x,
@@ -299,7 +301,7 @@ bool TextField::selection_offers( SelectionCommand command ) const noexcept
         case SelectionCommand::cut:
             return !read_only_;
         case SelectionCommand::paste:
-            return !read_only_ || pasted_ != nullptr;
+            return !read_only_ || pasted_;
         default:
             return true;
     }
@@ -326,17 +328,16 @@ void TextField::selection_command( SelectionCommand command )
     }
 }
 
-void TextField::set_on_commit( CommitCallback callback, void *context ) noexcept
+void TextField::set_on_commit( CommitCallback callback ) noexcept
 {
-    commit_ = callback;
-    commit_context_ = context;
+    commit_ = std::move( callback );
 }
 
 void TextField::commit()
 {
     edited_ = false;
-    if( commit_ != nullptr ) {
-        commit_( commit_context_, *this );
+    if( commit_ ) {
+        commit_( *this );
     }
 }
 
@@ -439,6 +440,10 @@ bool TextField::text_editing( std::string_view text, int, int )
 void TextField::focus_changed( bool focused )
 {
     focused_ = focused;
+    fresh_ = focused && select_on_focus_;
+    if( fresh_ ) {
+        select_all(); // by a key, or the app: a tap says it again, in layout
+    }
     if( !focused ) {
         composition_.clear();
         if( edited_ ) {

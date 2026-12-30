@@ -16,6 +16,7 @@
 
 #include <stdio.h>
 
+import sq.function;
 import sq.stage;
 import sq.app;
 import sq.assets;
@@ -840,8 +841,8 @@ void squared_main( sq::App &app )
     CHECK( app.stage.custom( "pincher", make_pincher ) );
     CHECK( app.stage.add<Leaving>() );
     CHECK( app.stage.custom( "leaver", make_leaver ) );
-    app.stage.on_surface( &count_surface, &surfaces );
-    app.stage.after_next_frame( &count_frame, &frames );
+    app.stage.on_surface( sq::bind_front<&count_surface>( &surfaces ) );
+    app.stage.after_next_frame( sq::bind_front<&count_frame>( &frames ) );
     app.stage.push( landing.layout );
 }
 
@@ -1292,7 +1293,7 @@ void cpp_screens()
     opening = nullptr;
 
     // Back builds the C++ screen again, then the layout beneath it.
-    app.stage.after_next_frame( &count_frame, nullptr );
+    app.stage.after_next_frame( sq::bind_front<&count_frame>( nullptr ) );
     platform.frame( app ); // nothing changed: no frame drawn, the hook waits
     CHECK( frames == 1 );
     press_back( app );
@@ -1316,12 +1317,10 @@ void cpp_screens()
     {
         static int asked = 0;
         static bool takes = true;
-        app.stage.take_back(
-            []( void * ) noexcept {
-                ++asked;
-                return takes;
-            },
-            nullptr );
+        app.stage.take_back( []() {
+            ++asked;
+            return takes;
+        } );
         const std::size_t depth = app.stage.depth();
         CHECK( app.stage.back() && asked == 1 && app.stage.depth() == depth &&
                app.stage.showing<Big>() );
@@ -1676,6 +1675,47 @@ void bound_choices()
 
     CHECK( app.stage.back() );
     CHECK( app.stage.bindings() == 0 );
+    app.quit();
+    app.dispose();
+}
+
+/// Back closes the popup on top and nothing else, however it comes: the request
+/// alone, or as Android sends it, a cancel as it goes down and the request as
+/// it comes up.
+void back_closes_a_popup_first()
+{
+    start = Start::inline_model;
+    Platform platform( assets_directory() );
+    sq::App &app = the_app;
+    platform.open( app );
+    CHECK( app.stage.push<Chosen>() );
+    platform.frame( app );
+    sq::gui::Ui &ui = *widgets_of( app );
+    const auto opened = [&] {
+        tap_on( app, *static_cast<sq::gui::Widget *>( ui.content()->child_at( 0 ) ) );
+        platform.frame( app );
+        return ui.count() == 1;
+    };
+    const auto cancel = [&] {
+        sq::app::Event event;
+        event.type = sq::app::Event::Type::KeyDown;
+        app.handle_event( event );
+        event.type = sq::app::Event::Type::NavigationInput;
+        event.navigation = sq::app::Navigation::cancel;
+        app.handle_event( event );
+    };
+    CHECK( opened() );
+    press_back( app );
+    CHECK( ui.count() == 0 && app.stage.depth() == 2 );
+    CHECK( opened() );
+    cancel();
+    CHECK( ui.count() == 0 );
+    press_back( app );
+    CHECK( app.stage.depth() == 2 );
+    // The next press, with nothing open, goes back.
+    cancel();
+    press_back( app );
+    CHECK( app.stage.depth() == 1 );
     app.quit();
     app.dispose();
 }
@@ -2736,13 +2776,11 @@ void a_pinch_zooms_the_ui()
             int count = 0;
             float x = 0.0F;
     } tapped;
-    app.stage.set_on_two_finger_tap(
-        []( void *context, float x, float ) noexcept {
-            auto &t = *static_cast<Tapped *>( context );
-            ++t.count;
-            t.x = x;
-        },
-        &tapped );
+    app.stage.set_on_two_finger_tap( [&tapped]( float x, float ) {
+        auto &t = tapped;
+        ++t.count;
+        t.x = x;
+    } );
     finger( app, Type::PointerDown, 1, 300.0F, 1000.0F );
     finger( app, Type::PointerDown, 2, 700.0F, 1000.0F );
     finger( app, Type::PointerUp, 1, 300.0F, 1000.0F );
@@ -2756,7 +2794,7 @@ void a_pinch_zooms_the_ui()
     finger( app, Type::PointerUp, 1, 300.0F, 1000.0F );
     finger( app, Type::PointerUp, 2, 900.0F, 1000.0F );
     CHECK( tapped.count == 1 && app.stage.zoom() != 180 );
-    app.stage.set_on_two_finger_tap( nullptr, nullptr );
+    app.stage.set_on_two_finger_tap( nullptr );
 
     // Set by the app: to the range, to a step, kept.
     app.stage.set_zoom( 103 );
@@ -3273,6 +3311,7 @@ int main()
     panes();
     bound_values();
     bound_choices();
+    back_closes_a_popup_first();
     bound_numbers();
     bound_lists();
     rotation_lays_out_once();
