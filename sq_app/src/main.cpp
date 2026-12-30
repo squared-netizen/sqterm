@@ -14,6 +14,7 @@
 // keeps sqterm running in the background while the shell runs (12.6): the
 // notification Termux has, with Exit and the wake lock (BACKGROUND=1).
 
+import sq.function;
 import sqterm;
 
 namespace sqterm {
@@ -66,6 +67,6 @@ void squared_main(sq::App& app) {
     sqterm::set_drawer({.title = std::string(sqterm::app_name),
                         .buttons = {{.label = "Settings", .tap = &sqterm::show_settings}}});
     app.stage.custom("terminal_view", &sqterm::make_terminal);
-    app.stage.on_surface(&sqterm::Glyphs::restore, &sqterm::glyphs());
+    app.stage.on_surface(sq::bind_front<&sqterm::Glyphs::restore>(&sqterm::glyphs()));
     app.stage.push<sqterm::Screen>();
 }

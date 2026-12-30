@@ -2,6 +2,7 @@
 
 module sq.dialogs;
 
+import sq.function;
 import std;
 import sq.files;
 import sq.gui;
@@ -18,6 +19,8 @@ std::optional<FileDialog> the_dialog;
 
 constexpr float padding = 14.0F;
 constexpr float spacing = 8.0F;
+/// The most lines of a new file shown before it is made.
+constexpr std::size_t most_preview = 8;
 
 /// `text`, lowercase (ASCII): names and endings compare in any case.
 std::string lower( std::string_view text )
@@ -60,6 +63,8 @@ struct Parts final
         gui::Label *chosen = nullptr;
         gui::Label *replaces = nullptr;
         gui::TextField *name = nullptr;
+        gui::Label *preview = nullptr;
+        std::size_t preview_lines = 0; ///< kept that many, so a kind chosen moves nothing
 };
 Parts parts;
 
@@ -73,19 +78,36 @@ void show_choice()
         return;
     }
     const std::optional<std::string> choice = dialog->choice();
-    std::string said = choice.has_value() ? "Chosen: " + parts.files->place_path( *choice )
-                       : dialog->options().mode == FileDialogMode::open
-                           ? std::string( "Choose a file" )
-                           : std::string( "Type a name" );
+    const bool create = dialog->options().mode == FileDialogMode::create;
+    std::string said =
+        choice.has_value()
+            ? ( create ? "Makes: " : "Chosen: " ) + parts.files->place_path( *choice )
+        : dialog->options().mode == FileDialogMode::open ? std::string( "Choose a file" )
+                                                         : std::string( "Type a name" );
+    if( create && choice.has_value() ) {
+        std::error_code ec;
+        if( std::filesystem::exists( *choice, ec ) ) {
+            said = std::filesystem::path( *choice ).filename().string() + " is there already";
+        }
+    }
     parts.chosen->set_text( said );
+    if( parts.preview != nullptr ) {
+        std::string text = dialog->preview();
+        while( text.ends_with( '\n' ) ) {
+            text.pop_back();
+        }
+        const auto lines =
+            static_cast<std::size_t>( std::ranges::count( text, '\n' ) ) + 1; // an empty one is one
+        text.append( parts.preview_lines - std::min( lines, parts.preview_lines ), '\n' );
+        parts.preview->set_text( text );
+    }
     if( parts.replaces != nullptr ) {
         parts.replaces->set_text( dialog->replaces() ? "Replaces the file there" : "" );
     }
 }
 
 /// A card chosen in the files: the dialog's folder and name follow it.
-void card_chosen( void * /*context*/, FilesView &files, std::string_view path,
-                  bool folder ) noexcept
+void card_chosen( FilesView &files, std::string_view path, bool folder ) noexcept
 {
     FileDialog *dialog = FileDialog::current();
     if( dialog == nullptr ) {
@@ -106,7 +128,7 @@ void card_chosen( void * /*context*/, FilesView &files, std::string_view path,
 }
 
 /// The tree's top moved, nothing chosen in it: the dialog's folder is the top.
-void root_moved( void * /*context*/, FilesView &files, std::string_view path ) noexcept
+void root_moved( FilesView &files, std::string_view path ) noexcept
 {
     if( FileDialog *dialog = FileDialog::current(); dialog != nullptr && files.chosen().empty() ) {
         static_cast<void>( dialog->go( path ) );
@@ -123,19 +145,76 @@ void card_opened( void *context, FilesView & /*files*/, std::string_view /*path*
     }
 }
 
-/// A file name being typed (save): kept when the field's edit is finished.
-void name_committed( void * /*context*/, gui::TextField &field )
+/// Another kind chosen (create): its ending and its first lines.
+void kind_chosen( gui::Choice & /*choice*/, std::size_t index )
 {
     if( FileDialog *dialog = FileDialog::current(); dialog != nullptr ) {
-        dialog->set_name( field.text() );
+        dialog->set_kind( index );
         show_choice();
     }
 }
 
-gui::DrawablePtr stage_icon( void *stage, std::string_view name )
+/// Renamed or deleted from a card's menu: the dialog follows.
+void card_moved( FilesView & /*files*/, std::string_view from, std::string_view to ) noexcept
 {
-    return static_cast<Stage *>( stage )->icon_named( name );
+    FileDialog *dialog = FileDialog::current();
+    if( dialog == nullptr ) {
+        return;
+    }
+    const std::filesystem::path was( from );
+    std::error_code ec;
+    if( !std::filesystem::is_directory( dialog->folder(), ec ) ) {
+        // It was the folder, or one it is in: renamed, the new one; else what held it.
+        static_cast<void>( dialog->go( to.empty() ? was.parent_path().string() : to ) );
+    } else {
+        dialog->refresh();
+    }
+    if( dialog->name() == was.filename().string() &&
+        dialog->options().mode == FileDialogMode::open ) {
+        dialog->set_name( std::filesystem::path( to ).filename().string() );
+    }
+    show_choice();
 }
+
+/// The pane's view: its column, and the name followed as it is typed (what
+/// would be saved or made, whether it is there already, its first lines).
+class DialogView final : public gui::Widget
+{
+    public:
+        explicit DialogView( std::unique_ptr<gui::Widget> column )
+            : column_( column.get() )
+        {
+            static_cast<void>( add_actor( std::move( column ) ) );
+        }
+        [[nodiscard]] gui::Size minimum_size( gui::Painter &painter,
+                                              const gui::Skin &skin ) const override
+        {
+            return column_->minimum_size( painter, skin );
+        }
+        [[nodiscard]] gui::Size preferred_size( gui::Painter &painter,
+                                                const gui::Skin &skin ) const override
+        {
+            return column_->preferred_size( painter, skin );
+        }
+        void layout( gui::Painter &painter, const gui::Skin &skin ) override
+        {
+            column_->set_bounds( 0.0F, 0.0F, width(), height() );
+            column_->validate_layout( painter, skin );
+        }
+        void act( double delta_seconds ) override
+        {
+            gui::Widget::act( delta_seconds );
+            FileDialog *dialog = FileDialog::current();
+            if( dialog != nullptr && parts.name != nullptr &&
+                parts.name->text() != dialog->name() ) {
+                dialog->set_name( parts.name->text() );
+                show_choice();
+            }
+        }
+
+    private:
+        gui::Widget *column_;
+};
 
 /// The pane's view: squared's file widget (FilesView), and the dialog's own
 /// lines and buttons under it. Made once: a tap changes it in place.
@@ -161,13 +240,15 @@ std::unique_ptr<gui::Widget> make_view( Stage &stage )
     view.extensions = options.extensions;
     view.hidden = options.hidden;
     view.folders_only = options.mode == FileDialogMode::folder;
-    view.icons = &stage_icon;
-    view.icons_context = &stage;
+    view.stage = &stage;
+    view.acts = true;
+    view.in_dialog = true;
     auto files = std::make_unique<FilesView>( std::move( view ) );
     parts.files = files.get();
-    files->set_on_choose( &card_chosen, nullptr );
-    files->set_on_root( &root_moved, nullptr );
-    files->set_on_open( &card_opened, &stage );
+    files->set_on_choose( card_chosen );
+    files->set_on_root( root_moved );
+    files->set_on_open( sq::bind_front<&card_opened>( &stage ) );
+    files->set_on_moved( card_moved );
     static_cast<void>( column->add( std::move( files ), 1.0F ) );
 
     auto chosen = std::make_unique<gui::Label>();
@@ -176,17 +257,47 @@ std::unique_ptr<gui::Widget> make_view( Stage &stage )
     parts.chosen = chosen.get();
     static_cast<void>( column->add( std::move( chosen ) ) );
 
-    // Save: the name, and whether it replaces a file.
-    if( options.mode == FileDialogMode::save ) {
+    // Create: the kind, over the name.
+    const bool create = options.mode == FileDialogMode::create;
+    if( create ) {
+        std::vector<std::string> names;
+        for( const FileKind &kind : dialog->kinds() ) {
+            names.push_back( kind.extension.empty() ? kind.name
+                                                    : kind.name + " (" + kind.extension + ")" );
+        }
+        auto kinds = std::make_unique<gui::Choice>( std::move( names ), dialog->kind() );
+        kinds->set_on_change( kind_chosen );
+        static_cast<void>( column->add( std::move( kinds ) ) );
+    }
+
+    // Save and create: the name; saving, whether it replaces a file.
+    if( options.mode == FileDialogMode::save || create ) {
         auto row = std::make_unique<gui::LinearLayout>( gui::Direction::horizontal );
         row->set_padding( 0.0F );
         row->set_spacing( spacing );
         static_cast<void>( row->add( std::make_unique<gui::Label>( "Name" ) ) );
         auto name = std::make_unique<gui::TextField>( dialog->name() );
         parts.name = name.get();
-        name->set_on_commit( &name_committed, nullptr );
         static_cast<void>( row->add( std::move( name ), 1.0F ) );
         static_cast<void>( column->add( std::move( row ) ) );
+    }
+    if( create ) {
+        // The first lines: as many as the kind with the most has, up to a few.
+        for( const FileKind &kind : dialog->kinds() ) {
+            parts.preview_lines = std::max(
+                parts.preview_lines,
+                std::min( most_preview,
+                          static_cast<std::size_t>( std::ranges::count( kind.text, '\n' ) ) ) );
+        }
+        if( parts.preview_lines > 0 ) {
+            auto preview = std::make_unique<gui::Label>();
+            preview->set_muted( true );
+            preview->set_overflow( gui::TextOverflow::wrap );
+            parts.preview = preview.get();
+            static_cast<void>( column->add( std::move( preview ) ) );
+        }
+    }
+    if( options.mode == FileDialogMode::save ) {
         auto replaces = std::make_unique<gui::Label>();
         replaces->set_muted( true );
         parts.replaces = replaces.get();
@@ -206,6 +317,7 @@ std::unique_ptr<gui::Widget> make_view( Stage &stage )
     static_cast<void>( buttons->add( std::move( cancel ) ) );
     const char *act = options.mode == FileDialogMode::open   ? "Open"
                       : options.mode == FileDialogMode::save ? "Save"
+                      : create                               ? "Create"
                                                              : "Use this folder";
     auto choose = std::make_unique<gui::Button>( act );
     choose->set_on_click( [&stage] {
@@ -218,20 +330,28 @@ std::unique_ptr<gui::Widget> make_view( Stage &stage )
         }
         if( !d->finish( stage, true ) ) {
             show_choice(); // nothing to choose: the line says what is missing
+            if( !d->problem().empty() && parts.chosen ) {
+                parts.chosen->set_text( d->problem() ); // or why it was not made
+            }
         }
     } );
     static_cast<void>( buttons->add( std::move( choose ), 1.0F ) );
     static_cast<void>( column->add( std::move( buttons ) ) );
     show_choice();
-    return column;
+    return std::make_unique<DialogView>( std::move( column ) );
 }
 
 } // namespace
 
 FileDialog::FileDialog( FileDialogOptions options )
     : options_( std::move( options ) )
-    , name_( options_.mode == FileDialogMode::save ? options_.name : std::string() )
+    , name_( options_.mode == FileDialogMode::save || options_.mode == FileDialogMode::create
+                 ? options_.name
+                 : std::string() )
 {
+    if( options_.mode == FileDialogMode::create ) {
+        kinds_ = with_plain_kinds( options_.kinds );
+    }
     std::string start = options_.folder;
     if( start.empty() && !options_.places.empty() ) {
         start = options_.places.front().path;
@@ -240,6 +360,43 @@ FileDialog::FileDialog( FileDialogOptions options )
         static_cast<void>( go( "/" ) );
     }
 }
+
+namespace
+{
+
+/// Where the last folder of each purpose is kept: a file a purpose, in the
+/// app's own files. Empty: the app has none, or a purpose is no file's name.
+std::string last_folder_file( Stage &stage, const std::string &purpose )
+{
+    files::FileSystem *fs = stage.files();
+    if( fs == nullptr || !is_file_name( purpose ) ) {
+        return {};
+    }
+    const std::string local = fs->resolve_platform_path( files::FileType::Local, "" );
+    return local.empty() ? std::string()
+                         : ( std::filesystem::path( local ) / ".file-dialog" / purpose ).string();
+}
+
+std::string last_folder( Stage &stage, const std::string &purpose )
+{
+    std::string folder;
+    if( const std::string file = last_folder_file( stage, purpose ); !file.empty() ) {
+        std::ifstream in( file );
+        std::getline( in, folder );
+    }
+    return folder;
+}
+
+void keep_last_folder( Stage &stage, const std::string &purpose, const std::string &folder )
+{
+    if( const std::string file = last_folder_file( stage, purpose ); !file.empty() ) {
+        std::error_code ec;
+        std::filesystem::create_directories( std::filesystem::path( file ).parent_path(), ec );
+        std::ofstream( file, std::ios::trunc ) << folder << '\n';
+    }
+}
+
+} // namespace
 
 bool FileDialog::show( Stage &stage, FileDialogOptions options )
 {
@@ -252,6 +409,12 @@ bool FileDialog::show( Stage &stage, FileDialogOptions options )
     the_dialog.reset();
     if( options.places.empty() ) {
         options.places = places_of( stage );
+    }
+    if( options.folder.empty() ) {
+        options.folder = last_folder( stage, options.purpose ); // gone since: the first place
+        if( std::error_code ec; !std::filesystem::is_directory( options.folder, ec ) ) {
+            options.folder.clear();
+        }
     }
     the_dialog.emplace( std::move( options ) );
     static_cast<void>( stage.custom( "file_dialog_view", &make_view ) );
@@ -437,9 +600,18 @@ std::optional<std::string> FileDialog::choice() const
             }
             return file.string();
         }
+        case FileDialogMode::create: {
+            if( !is_file_name( name_ ) ) {
+                return std::nullopt;
+            }
+            const std::string &ending = kinds_[kind_].extension;
+            return ( here / ( ending.empty() || has_extension( name_, { ending } )
+                                  ? name_
+                                  : name_ + ending ) )
+                .string();
+        }
         case FileDialogMode::save: {
-            if( name_.empty() || name_ == "." || name_ == ".." ||
-                name_.find( '/' ) != std::string::npos ) {
+            if( !is_file_name( name_ ) ) {
                 return std::nullopt;
             }
             std::string name = name_;
@@ -450,6 +622,24 @@ std::optional<std::string> FileDialog::choice() const
         }
     }
     return std::nullopt;
+}
+
+void FileDialog::set_kind( std::size_t index ) noexcept
+{
+    if( index < kinds_.size() ) {
+        kind_ = index;
+    }
+}
+
+std::string FileDialog::preview() const
+{
+    if( kinds_.empty() || kinds_[kind_].folder ) {
+        return {};
+    }
+    // A name not typed yet: the kind's own words, `name` in its place.
+    return file_kind_text(
+        kinds_[kind_],
+        choice().value_or( ( std::filesystem::path( folder_ ) / "name" ).string() ) );
 }
 
 bool FileDialog::replaces() const
@@ -469,14 +659,22 @@ bool FileDialog::finish( Stage &stage, bool accept )
     if( !chosen.has_value() ) {
         return false;
     }
+    if( accept && options_.mode == FileDialogMode::create ) {
+        problem_ = make_file( kinds_[kind_], *chosen );
+        if( !problem_.empty() ) {
+            return false;
+        }
+    }
+    if( accept ) {
+        keep_last_folder( stage, options_.purpose, folder_ );
+    }
     const FileChosen tell = options_.chosen;
-    void *const context = options_.context;
     if( the_dialog.has_value() && &*the_dialog == this ) {
         static_cast<void>( stage.close() );
         the_dialog.reset(); // `this` is gone: only the copies above from here
     }
-    if( tell != nullptr ) {
-        tell( context, *chosen ); // after: the app may show another
+    if( tell ) {
+        tell( *chosen ); // after: the app may show another
     }
     return true;
 }

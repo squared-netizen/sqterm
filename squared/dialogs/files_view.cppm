@@ -4,8 +4,12 @@
 
 export module sq.dialogs:files_view;
 
+import sq.function;
 import std;
+export import :file_filter;
+export import :file_kind;
 import sq.gui;
+import sq.stage;
 import sq.text;
 
 export namespace sq
@@ -19,7 +23,7 @@ struct FilePlace final
 };
 
 /** @brief An icon by name (`"md-folder"`): a Stage's `icon_named`; null when none. */
-using FileIcons = gui::DrawablePtr ( * )( void *context, std::string_view name );
+using FileIcons = sq::Callback<gui::DrawablePtr( std::string_view name )>;
 
 /** @brief What a FilesView shows. */
 struct FilesViewOptions final
@@ -47,9 +51,23 @@ struct FilesViewOptions final
         std::vector<std::string> file_actions;
         /// A chosen folder's card's buttons.
         std::vector<std::string> folder_actions;
-        /// Where the cards' icons come from (by a file's type); none: no icons.
-        FileIcons icons = nullptr;
-        void *icons_context = nullptr;
+        /// The app's Stage: the cards' icons, the clipboard and what `acts`
+        /// opens come from it.
+        Stage *stage = nullptr;
+        /// A file manager's own acts, done by the view: New file, New folder,
+        /// Import, Copy path, Rename and Delete, on a menu where a card is
+        /// held (or its More…, or the header's for the folder shown), and the
+        /// first of them as the chosen card's buttons, after the app's own
+        /// (`file_actions`, `folder_actions`). Needs `stage`.
+        bool acts = false;
+        /// It is in a dialog: `acts` has nothing that opens another (New
+        /// file, Import), and its cards' only button is More….
+        bool in_dialog = false;
+        /// What New file offers besides Any file and Folder.
+        std::vector<FileKind> kinds;
+        /// Where the cards' icons come from (by a file's type), when not from
+        /// `stage`; none of the two: no icons.
+        FileIcons icons{};
 };
 
 /**
@@ -77,7 +95,10 @@ struct FilesViewOptions final
  *
  * A search looks in the folder at the top and every folder under it (at most
  * `max_entries` names read), and shows what it finds as a list of cards
- * with their folders; a folder found and tapped is shown in the tree.
+ * with their folders; a folder found and tapped is shown in the tree. A line
+ * may say what a file is besides its name (`ext:cpp size:>1M changed:7d`,
+ * FileFilter). A path typed (`/`, or a place: `App/jour`) shows what it
+ * leads to; a folder there, tapped, is gone to.
  *
  * RAM: cards exist only for open folders' entries (or a search's finds);
  * opening a folder reads that folder alone and makes its cards alone.
@@ -90,13 +111,16 @@ class FilesView final : public gui::Widget
         static constexpr std::size_t max_entries = 2000;
 
         /** @brief A card chosen (a tap; null `path`: none): its path, and whether it is a folder. */
-        using Chosen = void ( * )( void *context, FilesView &view, std::string_view path,
-                                   bool folder ) noexcept;
+        using Chosen = sq::Callback<void( FilesView &view, std::string_view path, bool folder )>;
         /** @brief The chosen file's card tapped again: open it. */
-        using Open = void ( * )( void *context, FilesView &view, std::string_view path ) noexcept;
+        using Open = sq::Callback<void( FilesView &view, std::string_view path )>;
         /** @brief A button on the chosen card: its place in `file_actions` (or `folder_actions`). */
-        using Action = void ( * )( void *context, FilesView &view, std::string_view path,
-                                   std::size_t index ) noexcept;
+        using Action =
+            sq::Callback<void( FilesView &view, std::string_view path, std::size_t index )>;
+
+        /** @brief A file or folder renamed or deleted here: its old path, and its new (empty: deleted). */
+        using Moved =
+            sq::Callback<void( FilesView &view, std::string_view from, std::string_view to )>;
 
         explicit FilesView( FilesViewOptions options );
         ~FilesView() override;
@@ -115,27 +139,25 @@ class FilesView final : public gui::Widget
             return id == actor_interface_id ? this : Widget::actor_interface( id );
         }
 
-        void set_on_choose( Chosen callback, void *context ) noexcept
-        {
-            on_choose_ = callback;
-            choose_context_ = context;
-        }
+        void set_on_choose( Chosen callback ) noexcept { on_choose_ = std::move( callback ); }
         /** @brief The tree's top moved (a place, Up): told its new folder. */
-        void set_on_root( Open callback, void *context ) noexcept
-        {
-            on_root_ = callback;
-            root_context_ = context;
-        }
-        void set_on_open( Open callback, void *context ) noexcept
-        {
-            on_open_ = callback;
-            open_context_ = context;
-        }
-        void set_on_action( Action callback, void *context ) noexcept
-        {
-            on_action_ = callback;
-            action_context_ = context;
-        }
+        void set_on_root( Open callback ) noexcept { on_root_ = std::move( callback ); }
+        void set_on_open( Open callback ) noexcept { on_open_ = std::move( callback ); }
+        void set_on_action( Action callback ) noexcept { on_action_ = std::move( callback ); }
+
+        /** @brief A file made here (New file): told its path, once it is shown and chosen. */
+        void set_on_made( Open callback ) noexcept { on_made_ = std::move( callback ); }
+        /** @brief Something here renamed or deleted: an app with it open follows. */
+        void set_on_moved( Moved callback ) noexcept { on_moved_ = std::move( callback ); }
+
+        /**
+         * @brief What `acts` offers for `path` (a file or a folder), its menu
+         * opened at (`root_x`, `root_y`) on the screen: what holding its card
+         * does.
+         */
+        void open_menu( std::string_view path, float root_x, float root_y );
+        /** @brief New: the file dialog in create mode, in `folder`, with `kinds` (`acts`). */
+        void ask_new( std::string_view folder );
 
         [[nodiscard]] const FilesViewOptions &options() const noexcept { return options_; }
         [[nodiscard]] const std::string &root() const noexcept { return root_; }
@@ -143,6 +165,8 @@ class FilesView final : public gui::Widget
         bool set_root( std::string_view path );
         /** @brief Up to the folder the root is in; false at the top. */
         bool up();
+        /** @brief The tree from where it was before the last place, Up or path; false with none. */
+        bool back();
 
         /** @brief A folder of the tree opened or shut, as a tap does (shown at the next act). */
         void toggle( std::string_view path );
@@ -191,8 +215,12 @@ class FilesView final : public gui::Widget
                                               const gui::Skin &skin ) const override;
         void layout( gui::Painter &painter, const gui::Skin &skin ) override;
         void act( double delta_seconds ) override;
+        /** @brief Sees a finger held still on a card (`acts`): its menu, and no tap. */
+        bool intercept_pointer( const gui::PointerEvent &event ) override;
 
     private:
+        /// The menu, the sheets and the held finger of `acts` (file_acts.cpp).
+        struct Acts;
         struct Node
         {
                 gui::LinearLayout *slot = nullptr; ///< its card, then its folder's cards
@@ -219,11 +247,32 @@ class FilesView final : public gui::Widget
         /// The tree made again from the root (the open folders kept, if under it).
         void rebuild();
         void run_search();
+        /// What is typed names a place in the file system: the path it is, whole.
+        [[nodiscard]] std::optional<std::string> typed_path() const;
+        /// Everything the line asks for under the root, or at the path typed.
+        void find_all();
         void choose( const std::string &path, bool folder );
         /// Keep the card at `path` where it is on the screen across the next layout.
         void anchor( const std::string &path );
         void show_header();
         [[nodiscard]] bool shown( const std::filesystem::directory_entry &entry ) const;
+        /// The chosen card's buttons: the app's, then `acts`' own.
+        [[nodiscard]] std::vector<std::string> card_buttons( bool folder ) const;
+        /// Whether `path` may be renamed or deleted: not the top, nor a place.
+        [[nodiscard]] bool may_change( std::string_view path ) const;
+        void make_acts();
+        void act_acts( double delta_seconds );
+        void do_act( std::uint32_t id );
+        void show_menu( std::unique_ptr<gui::ContextMenu> menu );
+        /// A name asked for, for act `id` (New folder, Rename) on the menu's path.
+        void ask_name( std::uint32_t id, std::string_view title, std::string start );
+        void make_folder( const std::string &name );
+        void rename( const std::string &name );
+        void menu_chosen( std::uint32_t id );
+        void name_given( gui::Sheet &sheet, std::uint32_t id );
+        void tell_moved( const std::string &from, const std::string &to );
+        /// What an act came to, on the search bar's quiet line; empty: its own hint again.
+        void say( std::string said );
 
         FilesViewOptions options_;
         std::string root_;
@@ -241,7 +290,12 @@ class FilesView final : public gui::Widget
         gui::LinearLayout *tree_ = nullptr;
         gui::LinearLayout *found_ = nullptr;
         std::unique_ptr<gui::Actor> parked_; ///< the tree, while a search shows instead
-        text::Query query_;
+        gui::Button *back_ = nullptr;
+        std::string line_;       ///< the search bar's, as last read
+        bool searching_ = false; ///< it asks for something: cards are finds, not the tree
+        FileFilter filter_;
+        text::Query query_;             ///< the line without its filters
+        std::vector<std::string> past_; ///< the roots before this one, the last last
         std::vector<std::string> found_paths_;
 
         /// What a tap asked, done at the next act (never inside the press).
@@ -254,14 +308,14 @@ class FilesView final : public gui::Widget
         float anchor_y_ = 0.0F;
         std::string header_folder_;
 
-        Chosen on_choose_ = nullptr;
-        void *choose_context_ = nullptr;
-        Open on_open_ = nullptr;
-        void *open_context_ = nullptr;
-        Open on_root_ = nullptr;
-        void *root_context_ = nullptr;
-        Action on_action_ = nullptr;
-        void *action_context_ = nullptr;
+        Chosen on_choose_;
+        Open on_open_;
+        Open on_root_;
+        Action on_action_;
+        Open on_made_;
+        Moved on_moved_;
+        std::shared_ptr<Acts>
+            acts_; ///< null without `acts`; shared only so Acts can stay unnamed here
 };
 
 /** @brief ls -l's line for `path`: its permissions, its size (a folder's: how many it holds), when it changed. */
