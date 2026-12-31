@@ -128,6 +128,11 @@ sqgen/            sqgen 0.2.0: bin/sqgen, a link to sqgui-gen, for a
                   workspace whose build still runs sqgen
 sqconsole/        squared's Console client (MIT): a debug build's Console in
                   this terminal (sqmake console); built with sqmake from squared/
+sqgpg/            sqgpg 1.0.0 (MIT): squared's gpg, keys, signatures and
+                  encrypted files with GnuPG's keys and everyone else's; git
+                  signs with it (squared's docs/programmer/openpgp.md); built
+                  with sqmake from squared/ (not in the APK: pkg install
+                  sqgpg)
 squared/          the squared framework's sources (MIT), for every workspace to
                   build with: share/squared/VERSION/squared (sq/build/template.lua)
 sqterm-tools/     sqterm's own: the sqterm-* commands (sqterm-launch, ...),
