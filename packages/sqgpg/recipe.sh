@@ -1,4 +1,4 @@
-# sqgpg: squared's gpg (squared/openpgp/tool), MIT. Keys, signatures and
+# sqgpg: squared's gpg (squared/tools/sqgpg), MIT. Keys, signatures and
 # encrypted files together with GnuPG's and everyone else's: squared's
 # docs/programmer/openpgp.md. git signs and checks with it once told
 # (git config --global gpg.program sqgpg). Its keys are in
