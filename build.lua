@@ -25,8 +25,9 @@ app = {
   -- zstd, for the packages (12.5): squared's (squared.zstd, which sq.data
   -- links), the one copy the app has.
   flags = {"-Isquared/third_party/zstd"},
-  -- The Settings screen (sq_app/src/settings.cpp).
-  libraries = {"settings"},
+  -- The Settings screen (sq_app/src/settings.cpp), and its cards' icons
+  -- (sq_app/src/icons.cpp).
+  libraries = {"settings", "icons"},
 }
 local built = include("sq/build/template.lua")
 

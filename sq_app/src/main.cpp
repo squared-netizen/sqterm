@@ -4,17 +4,16 @@
 //
 // squared_main runs once, when the first window is up. It starts the Shell
 // (the model: the shell in a pty, on its own thread), names the terminal
-// widget as a custom node, gives the Stage the glyphs' surface hook (their
-// texture comes back after Android takes the surface away), and shows the
-// one screen. The shell's home is the app's private files: files/home.
-// Its programs are in sqterm's prefix, files/usr (12.5): the packages the APK
-// carries are copied out here when the prefix does not have them yet, and
-// the Shell unpacks them before it starts zsh.
+// widget as a custom node, gives the Stage the app's icons and the surface
+// hook (the glyphs' and the icons' textures come back after Android takes the
+// surface away), and shows the one screen. The shell's home is the app's
+// private files: files/home. Its programs are in sqterm's prefix, files/usr
+// (12.5): the packages the APK carries are copied out here when the prefix
+// does not have them yet, and the Shell unpacks them before it starts zsh.
 // It also keeps the App, for quit_app (Enter after the shell has ended), and
 // keeps sqterm running in the background while the shell runs (12.6): the
 // notification Termux has, with Exit and the wake lock (BACKGROUND=1).
 
-import sq.function;
 import sqterm;
 
 namespace sqterm {
@@ -67,6 +66,6 @@ void squared_main(sq::App& app) {
     sqterm::set_drawer({.title = std::string(sqterm::app_name),
                         .buttons = {{.label = "Settings", .tap = &sqterm::show_settings}}});
     app.stage.custom("terminal_view", &sqterm::make_terminal);
-    app.stage.on_surface(sq::bind_front<&sqterm::Glyphs::restore>(&sqterm::glyphs()));
+    sqterm::start_icons(app.stage);
     app.stage.push<sqterm::Screen>();
 }
