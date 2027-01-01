@@ -113,8 +113,10 @@ local lua_c = library{name = "squared_lua_c", srcs = lua_sources,
                       flags = {"-x", "c++", optimise, codegen, "-w", "-DLUA_USE_POSIX"},
                       public = {flags = {"-I" .. tp .. "/lua"}}}
 
+-- Optimised in a debug build too, as Monocypher is: a window's font is a
+-- thousand glyphs, and nobody steps through FreeType (docs/plans/shared-settings.md).
 local freetype = library{name = "squared_freetype", srcs = freetype_sources,
-                         flags = {c, "-DFT2_BUILD_LIBRARY"}, public = {flags = freetype_includes}}
+                         flags = {c, "-O2", "-DFT2_BUILD_LIBRARY"}, public = {flags = freetype_includes}}
 
 -- One module: its interfaces, src/*.cpp, and what else it names.
 local libs = {}
@@ -191,8 +193,6 @@ module("version", {})
 -- Text: UTF-8, a place in a text, and patterns (sqedit's engine): sq.errors alone,
 -- so a tool that only reads text takes it without JSON or zstd.
 module("text", {"errors"})
--- The SDK's tools called (docs/developer/sdk-tools.md): sq.data for the JSON.
-module("tool", {"errors", "data"})
 -- What cartridges declare (a plugin's commands, its settings), merged by
 -- kind and id: sq.data for the JSON (docs/plans/extensions.md, Sprint 1).
 module("declare", {"errors", "data"})
@@ -243,13 +243,18 @@ module("gui", {"errors", "app", "graphics", "math", "data", "dev", "files", "mes
 module("console", {"app", "dev", "graphics", "messaging", "time", "version"},
        glob(root .. "/console/src/" .. (graphics == "gles" and "gles" or "null") .. "/*.cpp"))
 module("term", {"errors", "keys"})
-module("font", {"errors", freetype}, {}, {flags = freetype_includes})
+-- The SDK's tools called (docs/developer/sdk-tools.md): sq.data for the JSON,
+-- sq.term to start them.
+module("tool", {"errors", "data", "term"})
+-- Optimised in a debug build too: pixels copied one by one, which -O0 does
+-- a call each.
+module("font", {"errors", freetype}, {}, {flags = {freetype_includes, "-O2"}})
 -- The stage bakes its skin's font (default.ttf) with sq.font.
 module("stage", {"app", "gui", "graphics", "assets", "dev", "files", "messaging", "data", "time", "math",
                  "font", "memory", "function"})
 -- Icons by name (Nerd Fonts' symbols), drawn as gui drawables: `import
 -- sq.icons;` (not in the umbrella: it brings FreeType).
-module("icons", {"gui", "font", "graphics", "text", "function"}, {}, {flags = freetype_includes})
+module("icons", {"gui", "files", "font", "graphics", "text", "function"}, {}, {flags = freetype_includes})
 -- sq.drive and sq.cart (third_party/sqdrive, third_party/sqcart:
 -- tools/vendor_sqdrive.sh), for the preferences' export and import: sq.cart
 -- with squared's own sq.data and zstd, so there is one of each.
