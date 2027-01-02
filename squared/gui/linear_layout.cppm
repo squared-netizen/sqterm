@@ -24,6 +24,12 @@ class LinearLayout final : public Widget
         explicit LinearLayout( Direction direction = Direction::vertical ) noexcept;
 
         /**
+     * @brief Stack along the other axis: a row held across, a column
+     * upright (a parent's layout() says which, before it lays this out).
+     */
+        void set_direction( Direction direction ) noexcept;
+
+        /**
      * @brief Add a child widget.
      * @param child Widget to adopt; ownership transfers to the layout.
      * @param grow Extra stretch share for the child, in logical units.

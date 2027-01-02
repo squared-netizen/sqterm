@@ -291,6 +291,7 @@ class Opening final
         std::vector<std::vector<std::uint8_t>> salts_{};
         std::vector<EncryptedKey> keys_{};
         std::vector<std::vector<std::uint8_t>> password_keys_{};
+        bool keyed_ = false; ///< a key for encrypted data came: nothing else may follow it
         bool has_text_{ false };
 };
 
@@ -552,7 +553,9 @@ PgpResult<void> Opening::read( Source &in, int depth )
                 break;
             case Tag::Literal:
             case Tag::Compressed:
-                if( done || has_text_ ) {
+                // Keys, then text that is not encrypted: no message is made so
+                // (RFC 9580, 10.3), and the text would pass for what they open.
+                if( done || has_text_ || ( keyed_ && !report_.encrypted ) ) {
                     return failed( PgpErrorCode::Ambiguous );
                 }
                 result = *tag == Tag::Literal ? text( packets ) : compressed( packets, depth );
@@ -569,6 +572,7 @@ PgpResult<void> Opening::read( Source &in, int depth )
                 if( done || report_.encrypted ) {
                     return failed( PgpErrorCode::Ambiguous );
                 }
+                keyed_ = true;
                 const auto body = packets.body( packet_limit );
                 if( !body.has_value() ) {
                     return std::unexpected( body.error() );
@@ -582,6 +586,7 @@ PgpResult<void> Opening::read( Source &in, int depth )
                 if( done || report_.encrypted ) {
                     return failed( PgpErrorCode::Ambiguous );
                 }
+                keyed_ = true;
                 auto body = packets.body( packet_limit );
                 if( !body.has_value() ) {
                     return std::unexpected( body.error() );

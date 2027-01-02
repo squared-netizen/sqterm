@@ -18,6 +18,14 @@ LinearLayout::LinearLayout( Direction direction ) noexcept
     : direction_( direction )
 {}
 
+void LinearLayout::set_direction( Direction direction ) noexcept
+{
+    if( direction != direction_ ) {
+        direction_ = direction;
+        invalidate_layout();
+    }
+}
+
 Widget &LinearLayout::add( std::unique_ptr<Widget> child, float grow )
 {
     assert( child && "a widget, not null" );

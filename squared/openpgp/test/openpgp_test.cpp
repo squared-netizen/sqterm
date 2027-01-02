@@ -379,6 +379,14 @@ void messages()
     const auto sealed = seal( "a secret", { .recipients = to, .signer = &by, .now = now } );
     assert( open( sealed, &eve, {} ).report.error().code == PgpErrorCode::NoSecretKey );
 
+    // Keys for encrypted data, then text that is not: not a message. (A changed
+    // length below can make the bytes after it read as such text, by chance.)
+    std::vector<std::uint8_t> plain_after( sealed.begin(), sealed.begin() + 2 + sealed[1] );
+    const auto plain = seal( "not it", { .signer = &by, .now = now } );
+    plain_after.insert( plain_after.end(), plain.begin(), plain.end() );
+    assert( open( plain_after, &bob, { &ada.certificate } ).report.error().code ==
+            PgpErrorCode::Ambiguous );
+
     // One bit changed anywhere, or the end cut off anywhere: it does not open.
     std::vector<std::uint8_t> changed = sealed;
     for( std::size_t i = 0; i < sealed.size(); ++i ) {

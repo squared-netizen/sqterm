@@ -189,7 +189,9 @@ A language server (clangd) driven over its stdin and stdout: JSON-RPC in
 - **Answers:**
   - **Diagnostics** (`publishDiagnostics`) are kept by file, and
     `diagnostics_version` moves. `diagnosed` lists the files that have
-    some, for a list of every file's problems.
+    some, for a list of every file's problems. `reading( path )` is true
+    from a file's `open` until its first problems (or none) come: a server
+    can take minutes over a first read, and the app says so.
   - **Completions** (a list, or `{ items }`) keep each item's label (without
     clangd's leading space or bullet), what it inserts (a `textEdit`'s
     `newText` before `insertText`) and its detail, under `completed_id`, in

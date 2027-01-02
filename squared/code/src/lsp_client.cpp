@@ -396,6 +396,7 @@ void LspClient::open( std::string_view path, std::string_view language_id, std::
 {
     std::int64_t &version = versions_[std::string( path )];
     version = 1;
+    reading_.emplace( path );
     notify( "textDocument/didOpen",
             JsonValue( JsonValue::Object{
                 { "textDocument",
@@ -430,6 +431,9 @@ void LspClient::saved( std::string_view path )
 void LspClient::close( std::string_view path )
 {
     versions_.erase( std::string( path ) );
+    if( const auto read = reading_.find( path ); read != reading_.end() ) {
+        reading_.erase( read );
+    }
     notify( "textDocument/didClose",
             JsonValue( JsonValue::Object{ { "textDocument", document( path ) } } ) );
 }
@@ -580,7 +584,9 @@ void LspClient::handle( const JsonValue &message )
                 }
             }
         }
-        diagnostics_[path_of( text_of( params->find( "uri" ) ) )] = std::move( found );
+        std::string path = path_of( text_of( params->find( "uri" ) ) );
+        reading_.erase( path );
+        diagnostics_[std::move( path )] = std::move( found );
         ++diagnostics_version_;
         return;
     }

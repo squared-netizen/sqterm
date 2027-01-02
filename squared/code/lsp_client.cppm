@@ -248,6 +248,17 @@ class LspClient final
                      std::string_view text );
         void saved( std::string_view path );
         void close( std::string_view path );
+        /**
+         * @brief `path` was given to the server (`open`), and it has not yet
+         * said what it found there: a first read can take minutes (clangd
+         * makes the modules the file imports first), and until then it has no
+         * completions or problems for it. A server sends a file's problems
+         * once it has read it, none as an empty list.
+         */
+        [[nodiscard]] bool reading( std::string_view path ) const noexcept
+        {
+            return reading_.contains( path );
+        }
 
         /** @brief Completions at `at` asked for: the request's id (`completed_id` once answered). */
         std::int64_t complete( std::string_view path, gui::TextPosition at );
@@ -352,6 +363,8 @@ class LspClient final
         /// Sent before the server answered initialize: sent then, in order.
         std::vector<data::JsonValue> waiting_;
         std::map<std::string, std::int64_t> versions_;
+        /// Opened, and no problems (or none) sent for them yet.
+        std::set<std::string, std::less<>> reading_;
         std::map<std::string, std::vector<LspDiagnostic>, std::less<>> diagnostics_;
         std::uint64_t diagnostics_version_ = 0;
         /// The requests asked, and which answer each wants.

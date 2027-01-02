@@ -508,20 +508,20 @@ int main()
         CHECK( !settings.add( { "One too many", entries } ) );
         CHECK( settings.sections().size() == sq::Settings::max_sections );
 
-        // The view: made from all of it, the search bar pinned over a scroll
-        // of the sections.
+        // The view: made from all of it, a scroll of the sections over the
+        // search bar.
         const std::unique_ptr<sq::gui::Widget> view = settings.make_view();
         CHECK( view != nullptr && view->child_count() == 1 );
         {
             const auto *screen = dynamic_cast<const sq::gui::Group *>( view->child_at( 0 ) );
             CHECK( screen != nullptr && screen->child_count() == 2 );
-            CHECK( screen->child_at( 0 )->actor_interface(
-                       sq::gui::SearchBar::actor_interface_id ) != nullptr );
             CHECK( screen->child_at( 1 )->actor_interface(
+                       sq::gui::SearchBar::actor_interface_id ) != nullptr );
+            CHECK( screen->child_at( 0 )->actor_interface(
                        sq::gui::ScrollPane::actor_interface_id ) != nullptr );
         }
 
-        // The place it was opened from's buttons first, under Back; the app's
+        // The place it was opened from's buttons first; the app's
         // sections before squared's.
         {
             std::vector<std::string> words;
@@ -538,9 +538,10 @@ int main()
             const std::unique_ptr<sq::gui::Widget> first = settings.make_view();
             words.clear();
             words_of( *first, words );
-            // Back, the search bar's clear and its quiet line, then the place's buttons.
-            CHECK( words.size() > 4 && words[0] == "Back" && words[1] == "\u2715" &&
-                   words[3] == "Quit to title" );
+            // The place's buttons first; at the foot the search bar's quiet
+            // line, Back and the clear.
+            CHECK( words.size() > 4 && words.front() == "Quit to title" &&
+                   words[words.size() - 2] == "Back" && words.back() == "\u2715" );
             CHECK( place_of( words, "Not an action" ) == words.size() );
             CHECK( place_of( words, "Terminal" ) < place_of( words, "Look" ) );
             settings.set_actions( {} );
@@ -1064,7 +1065,7 @@ int main()
             view->set_bounds( 0.0F, 0.0F, 400.0F, 160.0F );
             view->validate_layout( painter, skin );
             auto *screen = static_cast<sq::gui::Group *>( view->child_at( 0 ) );
-            auto *pane = static_cast<sq::gui::ScrollPane *>( screen->child_at( 1 ) );
+            auto *pane = static_cast<sq::gui::ScrollPane *>( screen->child_at( 0 ) );
             const sq::gui::Card *other = card_of( *view, "Other Things" );
             pane->set_scroll_y( pane->scroll_y() + sq::gui::root_bounds( *other ).y -
                                 sq::gui::root_bounds( *pane ).y );
@@ -1167,6 +1168,33 @@ int main()
         words_of( *again, words );
         CHECK( place_of( words, "Tab width: 4" ) < words.size() );
         CHECK( cards.open( "" ) && cards.open_card() == sq::Settings::no_card );
+
+        // Back and the search bar are at the foot, under the cards (Jesse,
+        // Jan 1: "someone on a phone doesnt have to reach up for either").
+        // With the keyboard up the room is less from below: the bar is on the
+        // keyboard, whole, and the cards stay where they are.
+        {
+            Measuring painter;
+            const sq::gui::Skin skin;
+            const std::unique_ptr<sq::gui::Widget> laid = cards.make_view();
+            const auto bottom = [&laid]( const sq::gui::Widget &w ) {
+                return y_in( w, *laid ) + w.height();
+            };
+            const auto at_height = [&]( float tall ) {
+                laid->set_bounds( 0.0F, 0.0F, 400.0F, tall );
+                laid->validate_layout( painter, skin );
+                const auto *bar = find_of<sq::gui::SearchBar>( *laid );
+                const auto *pane = find_of<sq::gui::ScrollPane>( *laid );
+                const sq::gui::Button *back = button_of( *laid, "Back" );
+                CHECK( bar != nullptr && pane != nullptr && back != nullptr );
+                CHECK( y_in( *bar, *laid ) >= bottom( *pane ) && bottom( *bar ) <= tall );
+                CHECK( std::abs( bottom( *back ) - bottom( *bar ) ) < 0.5F );
+                return y_in( *card_of( *laid, "Code" ), *laid );
+            };
+            const float shut = at_height( 800.0F );
+            CHECK( at_height( 480.0F ) == shut ); // the keyboard up
+            CHECK( at_height( 160.0F ) == shut ); // on a phone held across
+        }
 
         // A card tapped stays where the finger is (Jesse, Dec 28: "the cards
         // move after I press one"): the card closing above it takes its rows

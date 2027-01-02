@@ -521,6 +521,9 @@ void apply_tokens( Skin &skin, const Tokens &t, const TokenRegions &regions )
     dense_menu.minimum_width = 120.0F;
     skin.add_menu_style( "dense", dense_menu );
 
+    // "pane" is the Stage's panes' own (the file dialog): its words are in the
+    // look's text, so its ground is the look's, as the tooltip's is.
+    const WindowStyle pane = skin.window_style( "pane" );
     WindowStyle window = skin.window_style( "default" );
     window.background = control( t.surface );
     window.title_background = control( t.raised );
@@ -534,6 +537,10 @@ void apply_tokens( Skin &skin, const Tokens &t, const TokenRegions &regions )
     window.title_height = t.touch;
     window.close_size = t.touch - t.spacing;
     skin.add_window_style( "default", window );
+    window.content_insets = pane.content_insets; // what it holds keeps its place
+    window.title_height = pane.title_height;
+    window.close_size = pane.close_size;
+    skin.add_window_style( "pane", std::move( window ) );
 }
 
 TokenRegions token_regions( const graphics::Texture &texture, const TokenArt &art )

@@ -542,6 +542,16 @@ void language_server()
     client.handle( parse( R"({"method": "textDocument/publishDiagnostics",
         "params": {"uri": "file:///w/c.cpp", "diagnostics": []}})" ) );
     CHECK( ( client.diagnosed() == std::vector<std::string_view>{ "/w/a.cpp" } ) ); // c.cpp: clear
+    // Opened: being read until its problems come, none of them an answer too.
+    client.open( "/w/d.cpp", "cpp", "int d;\n" );
+    client.open( "/w/e.cpp", "cpp", "int e;\n" );
+    CHECK( client.reading( "/w/d.cpp" ) && client.reading( "/w/e.cpp" ) );
+    CHECK( !client.reading( "/w/a.cpp" ) ); // never given to it
+    client.handle( parse( R"({"method": "textDocument/publishDiagnostics",
+        "params": {"uri": "file:///w/d.cpp", "diagnostics": []}})" ) );
+    CHECK( !client.reading( "/w/d.cpp" ) && client.reading( "/w/e.cpp" ) );
+    client.close( "/w/e.cpp" );
+    CHECK( !client.reading( "/w/e.cpp" ) );
     // A problem's fixes sent with it (clangd's codeActionsInline), as clangd 18
     // sends them for a missing ';': its title and edit kept, and "(fix
     // available)" off the message, which the fix now says.

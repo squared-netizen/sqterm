@@ -246,6 +246,13 @@ FilesView::FilesView( FilesViewOptions options )
     screen->set_spacing( spacing );
     screen_ = screen.get();
 
+    // The top: the places and the path, over each other upright, in one row
+    // on a phone held across (layout), where the keyboard leaves little.
+    auto header = std::make_unique<gui::LinearLayout>( gui::Direction::vertical );
+    header->set_padding( 0.0F );
+    header->set_spacing( spacing );
+    header_ = header.get();
+
     // The places, when there are any.
     if( !options_.places.empty() ) {
         auto places = std::make_unique<gui::LinearLayout>( gui::Direction::horizontal );
@@ -260,22 +267,15 @@ FilesView::FilesView( FilesViewOptions options )
         auto row = std::make_unique<gui::ScrollPane>();
         row->set_axes( gui::ScrollAxes::horizontal );
         row->set_content( std::move( places ) );
-        static_cast<void>( screen->add( std::move( row ) ) );
+        static_cast<void>( header->add( std::move( row ) ) );
     }
 
-    // Up, and the path of the folder the top card is in: one line, never
-    // wrapped (it scrolls sideways), so the cards under it never move.
+    // The path of the folder the top card is in: one line, never wrapped (it
+    // scrolls sideways), so the cards under it never move. It is read, so it
+    // stays at the top; what is pressed often is at the foot.
     auto where = std::make_unique<gui::LinearLayout>( gui::Direction::horizontal );
     where->set_padding( 0.0F );
     where->set_spacing( spacing );
-    auto back_button = std::make_unique<gui::Button>( "\u2039" ); // where it was before
-    back_button->set_enabled( false );
-    back_button->set_on_click( [this] { static_cast<void>( back() ); } );
-    back_ = back_button.get();
-    static_cast<void>( where->add( std::move( back_button ) ) );
-    auto up_button = std::make_unique<gui::Button>( "Up" );
-    up_button->set_on_click( [this] { static_cast<void>( up() ); } );
-    static_cast<void>( where->add( std::move( up_button ) ) );
     auto crumbs = std::make_unique<gui::LinearLayout>( gui::Direction::horizontal );
     crumbs->set_padding( 0.0F );
     crumbs->set_spacing( 2.0F );
@@ -295,12 +295,8 @@ FilesView::FilesView( FilesViewOptions options )
         static_cast<void>( where->add( std::move( more ) ) );
         make_acts();
     }
-    static_cast<void>( screen->add( std::move( where ) ) );
-
-    auto search = std::make_unique<gui::SearchBar>();
-    search_ = search.get();
-    search->set_hint( std::string( search_hint ) );
-    static_cast<void>( screen->add( std::move( search ) ) );
+    static_cast<void>( header->add( std::move( where ), 1.0F ) );
+    static_cast<void>( screen->add( std::move( header ) ) );
 
     auto column = std::make_unique<gui::LinearLayout>( gui::Direction::vertical );
     column->set_padding( 0.0F );
@@ -311,6 +307,24 @@ FilesView::FilesView( FilesViewOptions options )
     pane->set_content( std::move( column ) );
     pane_ = pane.get();
     static_cast<void>( screen->add( std::move( pane ), 1.0F ) );
+
+    // The foot: back to where it was before, Up, and the search.
+    auto moves = std::make_unique<gui::LinearLayout>( gui::Direction::horizontal );
+    moves->set_padding( 0.0F );
+    moves->set_spacing( spacing );
+    auto back_button = std::make_unique<gui::Button>( "\u2039" );
+    back_button->set_enabled( false );
+    back_button->set_on_click( [this] { static_cast<void>( back() ); } );
+    back_ = back_button.get();
+    static_cast<void>( moves->add( std::move( back_button ) ) );
+    auto up_button = std::make_unique<gui::Button>( "Up" );
+    up_button->set_on_click( [this] { static_cast<void>( up() ); } );
+    static_cast<void>( moves->add( std::move( up_button ) ) );
+    auto search = std::make_unique<gui::SearchBar>();
+    search_ = search.get();
+    search->set_leading( std::move( moves ) );
+    search->set_hint( std::string( search_hint ) );
+    static_cast<void>( screen->add( std::move( search ) ) );
     static_cast<void>( add_actor( std::move( screen ) ) );
 
     for( const std::string &open : options_.open ) {
@@ -882,6 +896,11 @@ gui::Size FilesView::minimum_size( gui::Painter &painter, const gui::Skin &skin 
 
 void FilesView::layout( gui::Painter &painter, const gui::Skin &skin )
 {
+    // By the window's width, which the keyboard leaves as it is: so the
+    // header never changes under a finger, only when the phone is turned.
+    header_->set_direction( gui::layout_class_of( *this ).width == gui::WidthClass::compact
+                                ? gui::Direction::vertical
+                                : gui::Direction::horizontal );
     screen_->set_bounds( 0.0F, 0.0F, width(), height() );
     screen_->validate_layout( painter, skin );
     // The card tapped back where it was: the scroll takes up what changed above it.

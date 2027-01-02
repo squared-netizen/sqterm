@@ -393,6 +393,44 @@ int main()
         frames();
     }
 
+    // The dialog's top: its places over the path on a phone held upright, in
+    // one row with it held across; the keyboard changes neither. The search
+    // bar keeps under the files, above the name and Save.
+    {
+        sq::FileDialogOptions save;
+        save.mode = sq::FileDialogMode::save;
+        save.folder = home.string();
+        CHECK( sq::FileDialog::show( the_app.stage, save ) );
+        frames();
+        const auto place = []( std::string_view label ) {
+            for( const sq::gui::Button *button : in_dialog<sq::gui::Button>() ) {
+                if( button->text() == label ) {
+                    return sq::gui::root_bounds( *button );
+                }
+            }
+            std::abort();
+        };
+        const auto one_row = [&] { return place( "App" ).y == place( "More\u2026" ).y; };
+        const auto covered = []( std::int16_t bottom ) {
+            the_app.safe_area_changed( { .bottom = bottom } );
+            frames();
+        };
+        the_app.density_changed( 450 );
+        frames();
+        CHECK( !one_row() && place( "Up" ).y > place( "More\u2026" ).y &&
+               place( "Up" ).y < place( "Save" ).y );
+        covered( 892 );
+        CHECK( !one_row() );
+        covered( 0 );
+        the_app.resize( 2400, 1080 );
+        frames();
+        CHECK( one_row() && place( "Up" ).y > place( "More\u2026" ).y );
+        covered( 580 );
+        CHECK( one_row() );
+        CHECK( sq::FileDialog::current()->finish( the_app.stage, false ) );
+        frames();
+    }
+
     the_app.dispose();
     fs::remove_all( base );
     std::puts( "file_acts_test: ok" );

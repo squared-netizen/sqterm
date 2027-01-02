@@ -132,11 +132,10 @@ int main()
     // Scrolled down a little, f05 tapped: it opens under itself, it is
     // chosen, and it stays where it was on the screen.
     const std::string f05 = ( app / "f05" ).string();
-    auto *pane = static_cast<ScrollPane *>( [&]() -> Actor * {
-        // The cards' pane: the scroll pane holding the tree (the last child of the column).
-        auto *screen = static_cast<Group *>( view.child_at( 0 ) );
-        return screen->child_at( screen->child_count() - 1 );
-    }() );
+    // The cards' pane, between the header and the search bar at the foot.
+    auto *const screen = static_cast<Group *>( view.child_at( 0 ) );
+    auto *const pane = static_cast<ScrollPane *>( screen->child_at( screen->child_count() - 2 ) );
+    CHECK( screen->child_at( screen->child_count() - 1 ) == &view.search() );
     pane->set_scroll_y( 120.0F );
     frame( view, painter, skin );
     const float before = top_of( view, f05 );
@@ -204,6 +203,23 @@ int main()
     CHECK( view.header_folder() == f05 );
 
     // Up: the root's folder; a place: back.
+    // The keyboard up: the room is less from below. The search bar stays at
+    // the foot, whole, and nothing above it moves; the keyboard away, all is
+    // as it was.
+    {
+        const Rectangle bar = root_bounds( view.search() );
+        const float card = top_of( view, f05 );
+        view.set_bounds( 0.0F, 0.0F, 480.0F, 240.0F );
+        frame( view, painter, skin );
+        const Rectangle up = root_bounds( view.search() );
+        CHECK( std::abs( up.y + up.height - 240.0F ) < 0.5F && up.height == bar.height );
+        CHECK( std::abs( top_of( view, f05 ) - card ) < 0.5F );
+        view.set_bounds( 0.0F, 0.0F, 480.0F, 400.0F );
+        frame( view, painter, skin );
+        CHECK( std::abs( root_bounds( view.search() ).y - bar.y ) < 0.5F );
+        CHECK( std::abs( top_of( view, f05 ) - card ) < 0.5F );
+    }
+
     CHECK( view.up() && view.root() == base.string() && view.header_text() == base.string() + "/" );
     CHECK( view.set_root( app.string() ) && view.root() == app.string() );
     CHECK( !view.set_root( ( app / "nothing" ).string() ) && view.root() == app.string() );

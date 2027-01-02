@@ -146,6 +146,10 @@ void skin_from_tokens()
         Recording tooltip;
         skin.panel_style( "tooltip" ).background->draw( tooltip, { 0.0F, 0.0F, 100.0F, 50.0F } );
         CHECK( !tooltip.colours.empty() && same( tooltip.colours.front(), t.surface ) );
+        // The Stage's panes (the file dialog) the same.
+        Recording pane;
+        skin.window_style( "pane" ).background->draw( pane, { 0.0F, 0.0F, 100.0F, 50.0F } );
+        CHECK( !pane.colours.empty() && same( pane.colours.front(), t.surface ) );
     }
 
     // The accent button's face is drawn in the accent: a white shape, tinted.

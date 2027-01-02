@@ -519,12 +519,13 @@ pad.set_on_tap( [&view]( int ) { view.select_at_pointer(); } );
 ### A search bar
 
 `SearchBar` is every squared search line (Settings, sqIDE's Commands, the
-file widget): a field, a cross that empties it, and a quiet line under it
+file widget): a field, a cross that empties it, and a quiet line over it
 that says what was found (`3 found`, `nothing matches`) or what is wrong
 with a pattern. It reads its line as `sq::text::Query` does (words, or
-sqedit's `match PATTERN`; docs/programmer/text.md). Put it above what it
-searches, outside the list's scroll pane, so it never scrolls away; the
-quiet line is always one line high, so nothing under it moves as it
+sqedit's `match PATTERN`; docs/programmer/text.md). Put it at the
+foot of its screen, under what it searches and outside the list's scroll
+pane: it is near the thumbs, never scrolls away, and is on the keyboard while
+that is up. The quiet line is always one line high, so nothing moves as it
 changes.
 
 ```cpp
@@ -533,6 +534,8 @@ bar->set_leading( std::move( back ) );          // a screen's Back, before the f
 bar->set_on_change( [&list]( sq::gui::SearchBar &bar ) {
     bar.set_found( list.filter( bar.query() ) );   // query().matches(...) per row
 } );
+screen->add( std::move( rows ), 1.0F );         // the list's scroll pane, what room there is
+screen->add( std::move( bar ) );                // the foot
 ```
 
 The app is told once a change, from `act()` (never inside a key press).
