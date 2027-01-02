@@ -118,10 +118,11 @@ any app's file screen (docs/plans/search-and-files.md).
 
 ```
 [ App ] [ Shared ] [ Top ]          places (when there are any)
-[ Up ] App / journal / 2026         the folder the top card is in
-[ words, or match 'PEG'      ] [x]  squared's search bar
+App / journal / 2026      [ More… ] the folder the top card is in
   cartridges/                       a card a file: its icon and name at the
     drwx------  3 items  Dec 25     left, ls -l's line under it
+  3 found                           squared's search bar, at the foot
+[ ‹ ] [ Up ] [ words, or match ][x] before it: back, and up a folder
 ```
 
 - **A tree of cards.** A folder's card tapped opens or shuts it in place and
@@ -136,6 +137,7 @@ any app's file screen (docs/plans/search-and-files.md).
   top of the view, from its place (`App/f05/`), each part a button that
   scrolls to that folder's card. It is one line that scrolls sideways, so it
   never pushes the cards down.
+  On a phone held across the places and the path share one row.
 - **Search** looks in the top folder and every folder under it, shut ones
   too (at most 2,000 names), as squared's search bar reads a line: words,
   or sqedit's `match PATTERN` over each name and its path from the top. A

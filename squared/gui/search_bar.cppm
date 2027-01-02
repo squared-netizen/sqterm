@@ -19,20 +19,21 @@ class LinearLayout;
  * @brief Every squared search line (docs/plans/search-and-files.md, Sprint
  * 1): what is typed, read as `sq::text::Query` reads it (words, or sqedit's
  * `match PATTERN`), so a line finds the same things in every app. A cross
- * clears it; a quiet line under it says what was found or what is wrong:
+ * clears it; a quiet line over it says what was found or what is wrong:
  *
  * ```
- * [ Back ] [ match '"tab" %s'          ] [ x ]
  *   3 found
+ * [ Back ] [ match '"tab" %s'          ] [ x ]
  * ```
  *
- * Put it above what it searches, outside that list's scroll pane, so it
- * never scrolls away. The app is told once when the query changes
+ * Put it at the foot of its screen, under what it searches and outside that
+ * list's scroll pane: near the thumbs, never scrolled away, and on the
+ * keyboard while that is up (docs/guidelines/gui.md, 5). The app is told once when the query changes
  * (`set_on_change`, from act(): never inside a key press), filters its
  * list with `query().matches(...)`, and says how many it kept
  * (`set_found`). Back clears it before anything else (`clear_search`, which says
- * whether there was something to clear). The line under it is always
- * there, one line high, so nothing below moves as it changes.
+ * whether there was something to clear). The line over it is always
+ * there, one line high, so nothing moves as it changes.
  */
 class SearchBar final : public Widget
 {

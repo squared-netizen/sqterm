@@ -811,8 +811,8 @@ void Settings::apply() noexcept
 // cards, the open one's rows under it.
 
 /**
- * @brief The Settings screen's view: Back and the place's own buttons, then a
- * card a purpose; a tap opens one in place and closes the one open before.
+ * @brief The Settings screen's view: the place's own buttons, then a card a
+ * purpose, over Back and the search bar; a tap opens one in place and closes the one open before.
  * Only the open card's rows exist. A change that shows or hides rows (a
  * toggle another row is shown by), and a card's Reset, make the open card's
  * rows again at the next frame, never inside the press that asked.
@@ -874,7 +874,7 @@ class CardsView final : public gui::Widget
         [[nodiscard]] float y_in_view( const gui::Actor &actor ) const noexcept;
 
         Settings &settings_;
-        /// The search bar over the cards' scroll pane, which holds the rest.
+        /// The cards' scroll pane, over the search bar.
         gui::LinearLayout *screen_ = nullptr;
         gui::ScrollPane *pane_ = nullptr;
         std::vector<Settings::CardRef> cards_;
@@ -893,7 +893,7 @@ class CardsView final : public gui::Widget
         std::size_t anchor_ = Settings::no_card;
         float anchor_y_ = 0.0F;
         /// The search bar (squared's one: words, or sqedit's match), pinned
-        /// above the scroll pane, and what it held when the cards were last shown.
+        /// under the scroll pane, and what it held when the cards were last shown.
         gui::SearchBar *search_ = nullptr;
         text::Query query_;
         /// The column under the header, the cards' box in it, and what a
@@ -917,8 +917,8 @@ CardsView::CardsView( Settings &settings )
     column->set_spacing( spacing );
     column_ = column.get();
 
-    // Back and squared's search bar, pinned above the cards: it never
-    // scrolls away. Back goes to the screen it was opened over, as the
+    // Back and squared's search bar, pinned under the cards, near the thumbs:
+    // it never scrolls away, and rides the keyboard. Back goes to the screen it was opened over, as the
     // system's back does: the search clears first, then the open card closes
     // (Settings::back_taken).
     auto screen = std::make_unique<gui::LinearLayout>( gui::Direction::vertical );
@@ -931,7 +931,6 @@ CardsView::CardsView( Settings &settings )
     back->set_on_click( [this] { static_cast<void>( settings_.stage().back() ); } );
     search->set_leading( std::move( back ) );
     search->set_hint( "search settings: words, or match 'PEG'" );
-    static_cast<void>( screen->add( std::move( search ) ) );
     column->set_padding( 0.0F );
 
     // The place it was opened from's own buttons (a game's Quit to title), first.
@@ -973,6 +972,7 @@ CardsView::CardsView( Settings &settings )
     pane->set_content( std::move( column ) );
     pane_ = pane.get();
     static_cast<void>( screen->add( std::move( pane ), 1.0F ) );
+    static_cast<void>( screen->add( std::move( search ) ) );
     static_cast<void>( add_actor( std::move( screen ) ) );
 
     settings_.view_ = this;

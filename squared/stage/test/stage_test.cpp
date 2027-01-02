@@ -1454,11 +1454,11 @@ void panes()
     CHECK( ui.pane_count() == 1 );
     const sq::gui::PaneFrame &bottom = window( app, 0 );
     CHECK( bottom.modal() && bottom.style() == "pane" );
-    // The skin's pane style (default-pane), not its window's, which has a
-    // title bar painted in.
+    // On the look's surface, which its words are made to be read on, and not
+    // the default skin's near black (gui::apply_tokens).
     const sq::gui::Skin &skin = widgets_of( app )->skin();
     const sq::gui::WindowStyle &framed = skin.window_style( "pane" );
-    CHECK( framed.background && framed.background != skin.window_style( "default" ).background );
+    CHECK( framed.background && framed.background == skin.window_style( "default" ).background );
     // No title bar (36 tall by default): the content starts at the insets.
     CHECK( bottom.content_table().y() < 36.0F );
     CHECK( bottom.x() == 0.0F && bottom.width() == logical_width );

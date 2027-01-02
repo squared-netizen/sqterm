@@ -25,6 +25,14 @@ SearchBar::SearchBar()
     column->set_spacing( 2.0F );
     column_ = column.get();
 
+    // The quiet line over the row: beside the list it tells about, and the
+    // row, what a thumb wants, at the very foot and on the keyboard.
+    auto line = std::make_unique<Label>();
+    line->set_muted( true );
+    line->set_overflow( TextOverflow::ellipsis );
+    line_ = line.get();
+    static_cast<void>( column->add( std::move( line ) ) );
+
     auto row = std::make_unique<LinearLayout>( Direction::horizontal );
     row->set_padding( 0.0F );
     row->set_spacing( 6.0F );
@@ -36,12 +44,6 @@ SearchBar::SearchBar()
     clear->set_on_click( [this] { static_cast<void>( this->clear_search() ); } );
     static_cast<void>( row->add( std::move( clear ) ) );
     static_cast<void>( column->add( std::move( row ) ) );
-
-    auto line = std::make_unique<Label>();
-    line->set_muted( true );
-    line->set_overflow( TextOverflow::ellipsis );
-    line_ = line.get();
-    static_cast<void>( column->add( std::move( line ) ) );
     static_cast<void>( add_actor( std::move( column ) ) );
     say();
 }

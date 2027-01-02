@@ -1,6 +1,6 @@
 // SearchBar: what is typed read as a Query once it changes, the app told; a
 // cross and Back empty it; the quiet line says what was found or what is
-// wrong, and is always one line, so nothing under it moves.
+// wrong, and is always one line, over the field, so nothing moves.
 
 #include <stdio.h>
 
@@ -97,7 +97,11 @@ int main()
     bar.validate_layout( painter, skin );
     const float tall = bar.height();
     CHECK( back_at->x() < bar.field().x() );
-    // The line under it keeps its height whatever it says.
+    // Its row is its foot: nothing under the field for a thumb to miss.
+    const Rectangle whole = root_bounds( bar );
+    const Rectangle field = root_bounds( bar.field() );
+    CHECK( field.y > whole.y && field.y + field.height == whole.y + whole.height );
+    // The line over it keeps its height whatever it says.
     bar.field().set_text( "sqedit match '\"unclosed" );
     CHECK( bar.read() && bar.said() == "a quote is not closed" );
     CHECK( bar.preferred_size( painter, skin ).height == tall );

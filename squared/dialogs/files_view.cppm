@@ -76,14 +76,17 @@ struct FilesViewOptions final
  *
  * ```
  * [ App ] [ Shared ] [ Top ]          places (when there are any)
- * [ Up ] App / journal / 2026         where the top card is: it follows the
+ * App / journal / 2026      [ More… ] where the top card is: it follows the
  *                                     scroll; each part goes to its folder
- * [ words, or match 'PEG'      ] [x]  the search bar (squared's one)
  * ┌───────────────────────────────┐
  * │ 📁 cartridges/               │   a card: its type's icon and name at the
  * │    drwx------  3 items  Dec 25│   left, ls -l's line under it
  * │   📄 one.sq ...              │   a folder's files under it, in from it
  * └───────────────────────────────┘
+ *   3 found
+ * [ ‹ ] [ Up ] [ words, or match ][x] the search bar (squared's one), at the
+ *                                     foot, near the thumbs: docs/plans/
+ *                                     thumb-reach.md
  * ```
  *
  * A tap on a folder's card opens or shuts it in place, and chooses it; a tap
@@ -283,6 +286,7 @@ class FilesView final : public gui::Widget
         std::string problem_;
 
         gui::LinearLayout *screen_ = nullptr;
+        gui::LinearLayout *header_ = nullptr; ///< the places and the path: a row held across
         gui::LinearLayout *crumbs_ = nullptr;
         gui::SearchBar *search_ = nullptr;
         gui::ScrollPane *pane_ = nullptr;
